@@ -64,7 +64,7 @@ protected:
 
 TEST_F(ConfigLifecycleReferenceTest, LayoutMatchesThePortableArchitectureAndHasNoVirtualState) {
     const bool wide = sizeof(void *) == 8;
-    EXPECT_EQ(wide ? 64u : 32u, sizeof(VxConfig)); EXPECT_EQ(wide ? 8u : 4u, alignof(VxConfig));
+    EXPECT_EQ(wide ? 80u : 40u, sizeof(VxConfig)); EXPECT_EQ(wide ? 8u : 4u, alignof(VxConfig));
     EXPECT_EQ(wide ? 16u : 8u, sizeof(XString));
     EXPECT_EQ(4u, sizeof(VxConfigRoot)); EXPECT_EQ(4u, sizeof(VxConfig::Mode));
     EXPECT_EQ(0u, offsetof(VxConfig, m_VirtoolsSection));
@@ -73,6 +73,7 @@ TEST_F(ConfigLifecycleReferenceTest, LayoutMatchesThePortableArchitectureAndHasN
     EXPECT_EQ(wide ? 24u : 12u, offsetof(VxConfig, m_BaseSection));
     EXPECT_EQ(wide ? 40u : 20u, offsetof(VxConfig, m_CurrentSectionName));
     EXPECT_EQ(wide ? 56u : 28u, offsetof(VxConfig, m_CurrentMode));
+    EXPECT_EQ(wide ? 64u : 32u, offsetof(VxConfig, m_RegistryFile));
     EXPECT_TRUE(__is_standard_layout(VxConfig)); EXPECT_FALSE(__is_polymorphic(VxConfig));
     EXPECT_FALSE(__has_virtual_destructor(VxConfig)); EXPECT_FALSE(__is_trivially_copyable(VxConfig));
     VxConfig array[2];
