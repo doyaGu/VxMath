@@ -98,6 +98,10 @@ VxFloat80 VxFloat80Divide(VxFloatContext &context, const VxFloat80 &first, const
     VxFloatArithmetic fp(context);
     return VxFloatOutput(fp.divide(VxFloatInput(first), VxFloatInput(second)));
 }
+VxFloat80 VxFloat80Tangent(VxFloatContext &context, const VxFloat80 &value, bool *outOfRange) {
+    VxFloatArithmetic fp(context);
+    return VxFloatOutput(fp.tangent(VxFloatInput(value), outOfRange));
+}
 VxFloat80 VxFloat80Arctangent(VxFloatContext &context, const VxFloat80 &first, const VxFloat80 &second) {
     VxFloatArithmetic fp(context);
     return VxFloatOutput(fp.arctangent(VxFloatInput(first), VxFloatInput(second)));

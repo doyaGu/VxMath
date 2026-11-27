@@ -14,7 +14,9 @@ function(vx_configure_scalar_arithmetic target)
         if (NOT TARGET libx87::x87)
             add_subdirectory("${scalar_root}/deps/libx87" "${CMAKE_CURRENT_BINARY_DIR}/libx87")
         endif ()
-        target_sources(${target} PRIVATE "${scalar_root}/src/VxFloat80.cpp")
+        target_sources(${target} PRIVATE
+                "${scalar_root}/src/VxFloat80.cpp"
+                "${scalar_root}/src/VxParameterMath.cpp")
         target_link_libraries(${target} PRIVATE libx87::x87)
     endif ()
     if (MSVC)

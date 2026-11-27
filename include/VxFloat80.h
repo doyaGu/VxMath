@@ -64,6 +64,7 @@ VX_SCALAR_EXPORT VxFloatRelation VxFloat80Compare(VxFloatContext &context, const
                                            bool quiet = false);
 VX_SCALAR_EXPORT VxFloat80 VxFloat80Sine(VxFloatContext &context, const VxFloat80 &value, bool *outOfRange = nullptr);
 VX_SCALAR_EXPORT VxFloat80 VxFloat80Cosine(VxFloatContext &context, const VxFloat80 &value, bool *outOfRange = nullptr);
+VX_SCALAR_EXPORT VxFloat80 VxFloat80Tangent(VxFloatContext &context, const VxFloat80 &value, bool *outOfRange = nullptr);
 VX_SCALAR_EXPORT VxFloat80 VxFloat80Arctangent(VxFloatContext &context, const VxFloat80 &y, const VxFloat80 &x);
 VX_SCALAR_EXPORT VxFloat80 VxFloat80Power2Minus1(VxFloatContext &context, const VxFloat80 &value);
 VX_SCALAR_EXPORT VxFloat80 VxFloat80Log2Multiply(VxFloatContext &context, const VxFloat80 &x, const VxFloat80 &y);

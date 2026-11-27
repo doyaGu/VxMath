@@ -6,6 +6,7 @@ set(VXMATH_PUBLIC_HEADERS
         ${VX_INCLUDE_DIR}/VxMemory.h
         ${VX_INCLUDE_DIR}/VxMathDefines.h
         ${VX_INCLUDE_DIR}/VxFloat80.h
+        ${VX_INCLUDE_DIR}/VxParameterMath.h
         ${VX_INCLUDE_DIR}/VxScalar.h
         ${VX_INCLUDE_DIR}/VxScalar.inl
         ${VX_INCLUDE_DIR}/VxFPUControlWord.h
