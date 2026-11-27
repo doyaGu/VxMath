@@ -28,6 +28,30 @@ TEST(Float80Arithmetic, PrecisionAndBinary32StoresRemainSeparate) {
     }
 }
 
+// MPFR's 256-bit lower/upper bounds both round to this extended midpoint.
+// The following FLOAT store breaks the tie toward the even significand.
+TEST(Float80Arithmetic, ArctangentRegisterAndFloatStore) {
+    struct Pair { uint32_t y, x; };
+    const Pair pairs[] = {{0x005fbe61, 0x804dcc3f}, {0x4abf7cc2, 0xca9b987e}, {0x7ebf7cc2, 0xfe9b987e}};
+    for (const Pair &pair : pairs) {
+        for (uint32_t sign : {0u, 0x80000000u}) {
+            const uint32_t yWord = pair.y ^ sign;
+            float y, x;
+            memcpy(&y, &yWord, sizeof(y));
+            memcpy(&x, &pair.x, sizeof(x));
+            VxFloatContext fp;
+            VxFloatInitContext(fp, VXFLOAT_PRECISION_24);
+            const auto angle = VxFloat80Arctangent(fp, VxFloat80Load(fp, y), VxFloat80Load(fp, x));
+            EXPECT_EQ(0x4000u | (sign >> 16), angle.SignExponent);
+            EXPECT_EQ(UINT64_C(0x9033a18000000000), angle.Significand);
+            const float result = VxFloat80StoreFloat(fp, angle);
+            uint32_t resultWord;
+            memcpy(&resultWord, &result, sizeof(resultWord));
+            EXPECT_EQ(sign | 0x401033a2u, resultWord);
+        }
+    }
+}
+
 TEST(Float80Arithmetic, RoundingAndExceptionStatusAreExplicit) {
     VxFloatContext down;
     VxFloatInitContext(down, VXFLOAT_PRECISION_24, VXFLOAT_ROUND_DOWN);
