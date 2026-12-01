@@ -13,7 +13,7 @@ static void Require(bool condition, const char *message) {
 
 static XString FontPath(const char *name) {
     XString path(SDL_GetBasePath());
-    path << "data/fonts/" << name;
+    path << "Fonts/" << name;
     return path;
 }
 
@@ -44,7 +44,7 @@ static void Write32(XBYTE *at, unsigned value) {
 }
 
 static void PrepareFonts(bool collection) {
-    XString directory(SDL_GetBasePath()); directory << "data/fonts";
+    XString directory(SDL_GetBasePath()); directory << "Fonts";
     Require(SDL_CreateDirectory(directory.CStr()), "font fixture directory");
     const char *names[] = {"NotoSans-Regular.ttf", "NotoSans-Bold.ttf", "NotoSansSC-Regular.otf"};
     XArray<XBYTE> data[3];

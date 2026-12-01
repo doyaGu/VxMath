@@ -512,6 +512,26 @@ XBOOL VxEncodeAnsiFontName(const char *name, XString &result)
     return TRUE;
 }
 
+static XString ParentDirectory(const char *path)
+{
+    if (!path || !*path)
+        return XString();
+
+    int length = (int)strlen(path);
+    while (length > 1 && (path[length - 1] == '/' || path[length - 1] == '\\'))
+        --length;
+    if (length <= 1)
+        return XString();
+
+    int sep = length - 1;
+    while (sep >= 0 && path[sep] != '/' && path[sep] != '\\')
+        --sep;
+    if (sep < 0)
+        return XString();
+
+    return XString(path, sep + 1);
+}
+
 void VxGetFontDirectories(XClassArray<XString> &directories)
 {
     directories.Clear();
@@ -519,8 +539,15 @@ void VxGetFontDirectories(XClassArray<XString> &directories)
     if (base && *base)
     {
         XString bundled(base);
-        bundled << "data/fonts";
+        bundled << "Fonts";
         AddDirectory(directories, bundled);
+
+        XString parent = ParentDirectory(base);
+        if (parent.Length() > 0)
+        {
+            parent << "Fonts";
+            AddDirectory(directories, parent);
+        }
     }
 #if defined(__APPLE__)
     AddDirectory(directories, ExpandHomePath("~/Library/Fonts"));

@@ -263,7 +263,7 @@ add_subdirectory(src)
 include(cmake/VxFontAssets.cmake)
 if (VXMATH_INSTALL)
     vx_prepare_font_assets(_vx_font_directory _vx_font_files)
-    install(FILES ${_vx_font_files} DESTINATION Bin/data/fonts COMPONENT Runtime)
+    install(FILES ${_vx_font_files} DESTINATION Fonts COMPONENT Runtime)
 endif ()
 
 set(VXMATH_SIMDE_ENABLED ${VXMATH_SIMDE_ENABLED} CACHE INTERNAL "Whether VxMath configured bundled SIMDe")

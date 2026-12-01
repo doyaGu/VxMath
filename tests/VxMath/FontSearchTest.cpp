@@ -170,9 +170,18 @@ TEST(FontSearchTest, InvalidInputAndOversizedNamesDoNotChangeTheResult) {
 TEST(FontSearchTest, BundledDirectoryUsesExecutableLocationAndEnumeratesRealFaces) {
     XClassArray<XString> directories;
     VxGetFontDirectories(directories);
-    ASSERT_GT(directories.Size(), 0);
-    XString expected(SDL_GetBasePath()); expected << "data/fonts";
+    ASSERT_GT(directories.Size(), 1);
+    XString expected(SDL_GetBasePath()); expected << "Fonts";
     EXPECT_EQ(expected, directories[0]);
+    XString parentExpected(SDL_GetBasePath());
+    while (parentExpected.Length() > 1 && parentExpected[parentExpected.Length() - 1] == '/')
+        parentExpected.Crop(0, parentExpected.Length() - 1);
+    int sep = parentExpected.RFind('/');
+    if (sep != XString::NOTFOUND) {
+        parentExpected.Crop(0, sep + 1);
+        parentExpected << "Fonts";
+        EXPECT_EQ(parentExpected, directories[1]);
+    }
     XClassArray<XString> bundled;
     bundled.PushBack(directories[0]);
     XClassArray<VxFontFace> faces;
@@ -204,7 +213,7 @@ TEST(FontSearchTest, NativeFontDirectoriesRetainUtf8Names) {
         }
     } cleanup = {root, directory, directory + "/regular.ttf"};
     XString source(SDL_GetBasePath());
-    source << "data/fonts/NotoSans-Regular.ttf";
+    source << "Fonts/NotoSans-Regular.ttf";
     ASSERT_TRUE(SDL_CopyFile(source.CStr(), cleanup.file.CStr()));
     XClassArray<XString> directories;
     directories.PushBack(directory);

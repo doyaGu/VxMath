@@ -327,8 +327,8 @@ if (NOT WIN32)
     vx_add_font_search(FontSearchTest)
     foreach (_test FontTest FontSearchTest)
         add_custom_command(TARGET ${_test} POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${_test}>/data/fonts"
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_font_files} "$<TARGET_FILE_DIR:${_test}>/data/fonts"
+                COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${_test}>/Fonts"
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_font_files} "$<TARGET_FILE_DIR:${_test}>/Fonts"
                 COMMAND_EXPAND_LISTS VERBATIM)
         # The font catalog must resolve relative to the executable, not CWD.
         set_tests_properties(${_test} PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
