@@ -150,6 +150,79 @@ TEST_F(VxWindowFunctionsTest, FilesystemOperations) {
     EXPECT_TRUE(std::filesystem::exists(treePath.parent_path()));
 }
 
+TEST_F(VxWindowFunctionsTest, DeleteDirectoryRemovesTheWholeTree) {
+    const std::filesystem::path root = m_tempDir / "Tree";
+    std::filesystem::create_directories(root / "a" / "b");
+    std::filesystem::create_directories(root / "empty");
+    CreateTempFile("Tree/file.txt", "content");
+    CreateTempFile("Tree/a/b/read-only.txt", "content");
+    std::filesystem::permissions(root / "a" / "b" / "read-only.txt", std::filesystem::perms::owner_read);
+
+    EXPECT_TRUE(VxDeleteDirectory(XPathText(root).CStr()));
+    EXPECT_FALSE(std::filesystem::exists(root));
+}
+
+TEST_F(VxWindowFunctionsTest, DeleteDirectoryHandlesLongRootsAndDescendants) {
+    const auto root = std::filesystem::absolute(m_tempDir / "Tree");
+    auto deep = root;
+    while (XPathText(deep).Size() < kLegacyWindowsPathLimit + 64)
+        deep /= "long-directory-component";
+#ifdef _WIN32
+    std::filesystem::path native = L"\\\\?\\";
+    native += deep;
+#else
+    const auto &native = deep;
+#endif
+    ASSERT_TRUE(std::filesystem::create_directories(native));
+    EXPECT_TRUE(VxDeleteDirectory(XPathText(deep).CStr()));
+    EXPECT_FALSE(std::filesystem::exists(native));
+#ifdef _WIN32
+    ASSERT_TRUE(std::filesystem::create_directory(native));
+    EXPECT_TRUE(VxDeleteDirectory(XPathText(native).CStr()));
+    EXPECT_FALSE(std::filesystem::exists(native));
+#endif
+    ASSERT_TRUE(std::filesystem::create_directory(native));
+    ASSERT_TRUE(std::ofstream(native / "payload.txt").good());
+    EXPECT_TRUE(VxDeleteDirectory(XPathText(root).CStr()));
+    EXPECT_FALSE(std::filesystem::exists(root));
+}
+
+TEST_F(VxWindowFunctionsTest, DeleteDirectoryRejectsFilesAndInvalidPaths) {
+    CreateTempFile("file.txt", "content");
+    EXPECT_FALSE(VxDeleteDirectory(XPathText(m_tempDir / "file.txt").CStr()));
+    EXPECT_TRUE(std::filesystem::exists(m_tempDir / "file.txt"));
+    EXPECT_FALSE(VxDeleteDirectory(XPathText(m_tempDir / "missing").CStr()));
+    EXPECT_FALSE(VxDeleteDirectory(""));
+    EXPECT_FALSE(VxDeleteDirectory(nullptr));
+    XString pattern = XPathText(m_tempDir).CStr();
+    pattern << "/*.txt";
+    EXPECT_FALSE(VxDeleteDirectory(pattern.CStr()));
+    XString current = XPathText(m_tempDir).CStr();
+    current << "/.";
+    EXPECT_FALSE(VxDeleteDirectory(current.CStr()));
+    EXPECT_TRUE(std::filesystem::exists(m_tempDir / "file.txt"));
+}
+
+TEST_F(VxWindowFunctionsTest, DeleteDirectoryDoesNotFollowLinks) {
+    std::filesystem::create_directories(m_tempDir / "Kept");
+    std::filesystem::create_directories(m_tempDir / "Tree");
+    CreateTempFile("Kept/file.txt", "content");
+    std::error_code error;
+    std::filesystem::create_directory_symlink(m_tempDir / "Kept", m_tempDir / "Tree" / "link", error);
+    ASSERT_FALSE(error) << error.value();
+    std::filesystem::create_directory_symlink(m_tempDir / "Missing", m_tempDir / "Tree" / "dangling", error);
+    ASSERT_FALSE(error) << error.value();
+    XString link = XPathText(m_tempDir / "Tree" / "link").CStr();
+    EXPECT_FALSE(VxDeleteDirectory(link.CStr()));
+    link << '/';
+    EXPECT_FALSE(VxDeleteDirectory(link.CStr()));
+    ASSERT_TRUE(std::filesystem::exists(m_tempDir / "Kept" / "file.txt"));
+
+    EXPECT_TRUE(VxDeleteDirectory(XPathText(m_tempDir / "Tree").CStr()));
+    EXPECT_FALSE(std::filesystem::exists(m_tempDir / "Tree"));
+    EXPECT_TRUE(std::filesystem::exists(m_tempDir / "Kept" / "file.txt"));
+}
+
 TEST_F(VxWindowFunctionsTest, CreateFileTreeFailsWhenIntermediateComponentIsAFile) {
     const std::filesystem::path blocker = m_tempDir / "blocker";
     CreateTempFile("blocker", "content");

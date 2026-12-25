@@ -28,6 +28,8 @@
 #   endif
 #   include <Windows.h>
 #   include <direct.h>
+#   include <wchar.h>
+#   include <wctype.h>
 #   if defined(_MSC_VER)
 #       include <float.h>
 #   endif
@@ -48,7 +50,6 @@
 #include "VxColor.h"
 #include "VxImageDescEx.h"
 #include "VxMath.h"
-#include "VxSharedLibrary.h"
 
 // ============================================================================
 // Keyboard Functions
@@ -756,92 +757,136 @@ XBOOL VxRemoveDirectory(const char *path) {
 #endif
 }
 
-static XString VxJoinPathString(const char *dir, const char *file);
+static XBOOL VxRemoveTreeEntry(const char *path, XBOOL root);
 
-// Helper function to recursively delete directory
-static XBOOL VxDeleteDirectoryRecursive(const char *path) {
-    if (!path || !*path)
-        return FALSE;
-
-    // Use SDL_EnumerateDirectory for cross-platform directory iteration
-    // For SDL3, we'll use the glob pattern approach or fall back to platform-specific
-#ifdef _WIN32
-    // Windows implementation using Shell API
-    VxSharedLibrary lib;
-    if (lib.Load("Shell32.dll")) {
-        typedef int (__stdcall *LPFSHPROC)(void *);
-        LPFSHPROC mySHFileOperation = (LPFSHPROC)lib.GetFunctionPtr("SHFileOperationA");
-        if (mySHFileOperation) {
-            // Create double-null terminated string
-            const size_t pathLength = strlen(path);
-            char *pathBuffer = new char[pathLength + 2];
-            memcpy(pathBuffer, path, pathLength);
-            pathBuffer[pathLength] = '\0';
-            pathBuffer[pathLength + 1] = '\0';
-            
-            // SHFILEOPSTRUCT
-            struct {
-                void *hwnd;
-                unsigned int wFunc;
-                const char *pFrom;
-                const char *pTo;
-                unsigned short fFlags;
-                int fAnyOperationsAborted;
-                void *hNameMappings;
-                const char *lpszProgressTitle;
-            } fileOp = {0};
-            
-            fileOp.pFrom = pathBuffer;
-            fileOp.wFunc = 0x0003; // FO_DELETE
-            fileOp.fFlags = 0x0614; // FOF_NO_UI
-            
-            int ret = mySHFileOperation(&fileOp) == 0;
-            delete[] pathBuffer;
-            lib.ReleaseLibrary();
-            return ret;
-        }
-        lib.ReleaseLibrary();
-    }
-    return FALSE;
-#else
-    // POSIX implementation
-    DIR *dir = opendir(path);
-    if (!dir)
-        return FALSE;
-
-    struct dirent *entry;
-    while ((entry = readdir(dir)) != NULL) {
-        if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
-            continue;
-
-        XString fullpath = VxJoinPathString(path, entry->d_name);
-
-        struct stat st;
-        if (stat(fullpath.CStr(), &st) == 0) {
-            if (S_ISDIR(st.st_mode)) {
-                VxDeleteDirectoryRecursive(fullpath.CStr());
-            } else {
-                unlink(fullpath.CStr());
-            }
-        }
-    }
-
-    closedir(dir);
-    return rmdir(path) == 0;
-#endif
+static SDL_EnumerationResult SDLCALL VxRemoveDirectoryEntry(void *, const char *dir, const char *name) {
+    // SDL supplies a UTF-8 directory with a trailing separator.
+    XString child = dir;
+    child << name;
+    if (child.Length() != strlen(dir) + strlen(name))
+        return SDL_ENUM_FAILURE;
+    return VxRemoveTreeEntry(child.CStr(), FALSE) ? SDL_ENUM_CONTINUE : SDL_ENUM_FAILURE;
 }
 
-XBOOL VxDeleteDirectory(const char *path) {
-    if (!path || !*path)
-        return FALSE;
+static XBOOL VxRemoveTreeEntry(const char *path, XBOOL root) {
+    // Files, links and empty subdirectories need no enumeration.
+    if (!root && SDL_RemovePath(path))
+        return TRUE;
+
+    // SDL_GetPathInfo follows links. Only descend into real directories.
 #ifdef _WIN32
-    XString normalized(path);
-    for (char *p = normalized.Str(); *p; p = (char *)VxNextPathCharacter(p))
-        if (*p == '/') *p = '\\';
-    return VxDeleteDirectoryRecursive(normalized.CStr());
+    XArray<wchar_t> wide;
+    if (!VxPathToWide(path, CP_UTF8, wide))
+        return FALSE;
+    DWORD attributes = GetFileAttributesW(wide.Begin());
+    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_REPARSE_POINT))
+        return FALSE;
+    const bool directory = (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    if (!directory && !root && (attributes & FILE_ATTRIBUTE_READONLY)) {
+        if (!SetFileAttributesW(wide.Begin(), attributes & ~FILE_ATTRIBUTE_READONLY))
+            return FALSE;
+        if (SDL_RemovePath(path))
+            return TRUE;
+        SetFileAttributesW(wide.Begin(), attributes);
+        return FALSE;
+    }
 #else
-    return VxDeleteDirectoryRecursive(path);
+    struct stat info;
+    const bool directory = lstat(path, &info) == 0 && S_ISDIR(info.st_mode);
 #endif
+    if (!directory)
+        return FALSE;
+    // Avoid enumeration for empty temporary directories.
+    if (root && SDL_RemovePath(path))
+        return TRUE;
+    return SDL_EnumerateDirectory(path, VxRemoveDirectoryEntry, NULL) && SDL_RemovePath(path);
+}
+
+#ifdef _WIN32
+static XBOOL VxDirectoryTreePath(const char *path, XString &directory) {
+    XArray<wchar_t> wide;
+    if (!VxPathToWide(path, GetACP(), wide))
+        return FALSE;
+    wchar_t *end = wide.Begin() + wide.Size() - 1;
+    while (end > wide.Begin() && (end[-1] == L'/' || end[-1] == L'\\'))
+        *--end = 0;
+    if (end == wide.Begin() || wcschr(L":. ", end[-1]))
+        return FALSE;
+
+    // Resolve relative components before adding the extended prefix. Even
+    // a short directory can contain entries beyond MAX_PATH.
+    DWORD size = GetFullPathNameW(wide.Begin(), 0, NULL, NULL);
+    if (!size || size > 32768)
+        return FALSE;
+    XArray<wchar_t> full;
+    full.Resize((int)size);
+    DWORD length = GetFullPathNameW(wide.Begin(), size, full.Begin(), NULL);
+    if (!length || length >= size)
+        return FALSE;
+
+    const wchar_t *name = full.Begin();
+    if (!wcsncmp(name, L"\\\\.\\", 4))
+        return FALSE;
+    if (!wcsncmp(name, L"\\\\?\\", 4))
+        name += 4;
+    if (wcspbrk(name, L"*?") || full[(int)length - 1] == L'\\')
+        return FALSE;
+
+    // Restrict recursion to directories below a drive or share root.
+    if (!wcsncmp(name, L"\\\\", 2) || !_wcsnicmp(name, L"UNC\\", 4)) {
+        name += *name == L'\\' ? 2 : 4;
+        const wchar_t *share = wcschr(name, L'\\');
+        if (!share || share == name || share[1] == L'\\' || !wcschr(share + 1, L'\\'))
+            return FALSE;
+        directory = "\\\\?\\UNC\\";
+    } else {
+        if (!iswalpha(name[0]) || name[1] != L':' || name[2] != L'\\')
+            return FALSE;
+        directory = "\\\\?\\";
+    }
+    XArray<char> utf8;
+    if (!VxPathFromWide(name, CP_UTF8, utf8) || utf8.Size() - 1 > XString::MAX_LENGTH - directory.Length())
+        return FALSE;
+    directory << utf8.Begin();
+    return TRUE;
+}
+#else
+static XBOOL VxDirectoryTreePath(const char *path, XString &directory) {
+    // lstat follows the final link when the path ends in a slash.
+    size_t length = strlen(path);
+    while (length && path[length - 1] == '/')
+        --length;
+    if (!length)
+        return FALSE;
+#if defined(SDL_PLATFORM_ANDROID) || defined(SDL_PLATFORM_IOS)
+    // Use the same storage root as SDL_EnumerateDirectory and SDL_RemovePath.
+    if (*path != '/') {
+#ifdef SDL_PLATFORM_ANDROID
+        const char *base = SDL_GetAndroidInternalStoragePath();
+        if (!base || !*base)
+            return FALSE;
+        directory << base << '/';
+#else
+        char *base = SDL_GetPrefPath("", "");
+        if (!base)
+            return FALSE;
+        directory = base;
+        SDL_free(base);
+#endif
+    }
+#endif
+    if (length > XString::MAX_LENGTH - directory.Length())
+        return FALSE;
+    directory << XString(path, (int)length);
+    const char *leaf = strrchr(directory.CStr(), '/');
+    leaf = leaf ? leaf + 1 : directory.CStr();
+    return strcmp(leaf, ".") && strcmp(leaf, "..");
+}
+#endif
+
+XBOOL VxDeleteDirectory(const char *path) {
+    XString directory;
+    return path && *path && VxDirectoryTreePath(path, directory) && VxRemoveTreeEntry(directory.CStr(), TRUE);
 }
 
 XBOOL VxFileExists(const char *path) {
