@@ -3,6 +3,7 @@
 #include "stb_truetype.h"
 
 #include "VxFontSearch.h"
+#include "../VxFileSystem.h"
 #include "XArray.h"
 #include <SDL3/SDL.h>
 #include <sys/stat.h>
@@ -386,10 +387,10 @@ static SDL_EnumerationResult SDLCALL ScanFontDirectoryEntry(void *userData, cons
     try
     {
         XString path = MakeFontChildPath(context->directory, name);
-        SDL_PathInfo pathInfo;
-        if (!SDL_GetPathInfo(path.CStr(), &pathInfo))
+        const SDL_PathType type = VxPathType(path.CStr());
+        if (type == SDL_PATHTYPE_NONE)
             return SDL_ENUM_CONTINUE;
-        if (pathInfo.type == SDL_PATHTYPE_DIRECTORY)
+        if (type == SDL_PATHTYPE_DIRECTORY)
         {
             struct stat info;
             if (lstat(path.CStr(), &info) == 0 && !S_ISLNK(info.st_mode))
@@ -414,9 +415,7 @@ static void ScanFontDirectory(const XString &directory,
                               XClassArray<XString> &visitedFiles,
                               int depth, int priority)
 {
-    SDL_PathInfo info;
-    if (directory.Length() == 0 || depth > 24 || !SDL_GetPathInfo(directory.CStr(), &info) ||
-        info.type != SDL_PATHTYPE_DIRECTORY)
+    if (directory.Length() == 0 || depth > 24 || VxPathType(directory.CStr()) != SDL_PATHTYPE_DIRECTORY)
         return;
 
     VxFontScanContext context;
@@ -427,7 +426,7 @@ static void ScanFontDirectory(const XString &directory,
     context.priority = priority;
     context.failed = FALSE;
     // The font catalog owns native UTF-8 paths, rather than legacy SDK paths.
-    SDL_EnumerateDirectory(directory.CStr(), ScanFontDirectoryEntry, &context);
+    VxEnumerateDirectory(directory.CStr(), ScanFontDirectoryEntry, &context);
     if (context.failed)
         throw VxFontScanFailure();
 }
@@ -536,14 +535,19 @@ void VxGetFontDirectories(XClassArray<XString> &directories)
 {
     directories.Clear();
 #ifdef __ANDROID__
-    if (const char *root = SDL_GetAndroidInternalStoragePath())
+    if (const char *root = VxAndroidHasJVM() ? SDL_GetAndroidInternalStoragePath() : nullptr)
     {
         XString fonts(root);
         fonts << "/Fonts";
         AddDirectory(directories, fonts);
     }
 #endif
+#ifdef __ANDROID__
+    char directory[PATH_MAX];
+    const char *base = VxGetApplicationBasePath(directory, sizeof(directory)) ? directory : nullptr;
+#else
     const char *base = SDL_GetBasePath();
+#endif
     if (base && *base)
     {
         XString bundled(base);

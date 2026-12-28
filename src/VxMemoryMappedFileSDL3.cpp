@@ -8,9 +8,9 @@
  */
 
 #include "VxMemoryMappedFile.h"
+#include "VxFileSystem.h"
 #include "VxPathEncoding.h"
 
-#include <SDL3/SDL_iostream.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -34,7 +34,7 @@ VxMemoryMappedFile::VxMemoryMappedFile(const char *pszFileName) {
     }
     pszFileName = native.Begin();
 #endif
-    SDL_IOStream *io = SDL_IOFromFile(pszFileName, "rb");
+    SDL_IOStream *io = VxOpenReadStream(pszFileName);
     if (!io) {
         m_errCode = VxMMF_FileOpen;
         return;
