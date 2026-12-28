@@ -74,6 +74,7 @@ set(VXMATH_PUBLIC_HEADERS
 )
 
 set(VXMATH_PRIVATE_HEADERS
+        VxFileSystem.h
         VxPathEncoding.h
         VxEigenMatrix.h
         VxBlitEngine.h
@@ -253,6 +254,11 @@ function(vx_configure_target TARGET_NAME)
     endif ()
 
     if (ANDROID)
+        # Before API 29 Bionic lacks ELF TLS. LTO must lower thread_local
+        # at the final link, including when a host links VxMathStatic.
+        if (CMAKE_SYSTEM_VERSION VERSION_LESS 29 AND VXMATH_FLOAT80_IPO_SUPPORTED)
+            target_link_options(${TARGET_NAME} PUBLIC "LINKER:-mllvm,-emulated-tls")
+        endif ()
         # Bionic provides pthread functions in libc, without a libpthread.
         target_link_libraries(${TARGET_NAME} PRIVATE ${CMAKE_DL_LIBS})
     elseif (NOT WIN32)
