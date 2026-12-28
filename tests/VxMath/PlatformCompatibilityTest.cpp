@@ -11,21 +11,49 @@
 
 
 #ifdef __ANDROID__
+#include <SDL3/SDL_filesystem.h>
 #include <SDL3/SDL_system.h>
+#include <unistd.h>
 #include "VxMemoryMappedFile.h"
 
-TEST(AndroidPaths, CommandLineNeedsNoActivity) {
-    if (SDL_GetAndroidJNIEnv()) GTEST_SKIP();
+TEST(AndroidPaths, RuntimePathsAndFileReads) {
     EXPECT_EQ(VXOS_LINUXX86, VxGetOs());
-    EXPECT_GT(VxGetTempPath().Length(), 0);
+    const XString temp = VxGetTempPath();
+    ASSERT_TRUE(VxDirectoryExists(temp.CStr()));
     char base[4096];
     ASSERT_TRUE(VxGetApplicationBasePath(base, sizeof(base)));
-    XString file = VxGetModuleFileName(nullptr);
-    ASSERT_EQ(0, strncmp(file.CStr(), base, strlen(base)));
-    VxMemoryMappedFile executable(file.CStr());
-    EXPECT_TRUE(executable.IsValid());
+    const XString file = VxGetModuleFileName(nullptr);
+    if (SDL_GetAndroidJNIEnv()) {
+        EXPECT_STREQ(SDL_GetAndroidCachePath(), temp.CStr());
+        EXPECT_STREQ(SDL_GetBasePath(), base);
+        EXPECT_STREQ(base, file.CStr());
+    } else {
+        ASSERT_EQ('/', base[0]);
+        ASSERT_EQ(0, strncmp(file.CStr(), base, strlen(base)));
+        VxMemoryMappedFile executable(file.CStr());
+        ASSERT_TRUE(executable.IsValid());
+        ASSERT_GE(executable.GetFileSize(), 4u);
+        EXPECT_EQ(0, memcmp(executable.GetBase(), "\177ELF", 4));
+    }
+    XString config;
+    ASSERT_TRUE(VxGetUserConfigPath("VxPathTest", config));
+    EXPECT_TRUE(VxDirectoryExists(config.CStr()));
+    EXPECT_NE(nullptr, strstr(config.CStr(), "/VxPathTest/"));
     VxMemoryMappedFile missing("missing-directory/no-such-file.cmo");
     EXPECT_EQ(VxMMF_FileOpen, missing.GetErrorType());
+    EXPECT_FALSE(VxFileExists("missing-directory/no-such-file.cmo"));
+}
+
+TEST(AndroidPaths, RelativeTreeUsesTheRuntimeDirectory) {
+    char dir[64];
+    snprintf(dir, sizeof(dir), "vx-relative-%d", getpid());
+    XString nested(dir);
+    nested << "/child/data";
+    ASSERT_FALSE(VxDirectoryExists(dir));
+    ASSERT_TRUE(VxCreateFileTree(nested.CStr()));
+    EXPECT_TRUE(VxDirectoryExists(dir));
+    EXPECT_TRUE(VxDeleteDirectory(dir));
+    EXPECT_FALSE(VxDirectoryExists(dir));
 }
 #endif
 
