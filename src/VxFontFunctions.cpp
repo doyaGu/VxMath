@@ -12,13 +12,14 @@
 #include <Windows.h>
 #else
 #include "VxFontSearch.h"
+#include "VxFileSystem.h"
 #define STBTT_STATIC
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "stb_truetype.h"
 
 #pragma GCC visibility push(hidden)
 static bool ReadFontFile(const char *path, XArray<XBYTE> &bytes) {
-    SDL_IOStream *input = SDL_IOFromFile(path, "rb");
+    SDL_IOStream *input = VxOpenReadStream(path);
     if (!input) return false;
     struct Close { SDL_IOStream *stream; ~Close() { SDL_CloseIO(stream); } } close = {input};
     const Sint64 length = SDL_GetIOSize(input);

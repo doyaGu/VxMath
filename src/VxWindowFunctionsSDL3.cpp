@@ -9,6 +9,7 @@
 
 #include "VxWindowFunctions.h"
 #include "VxPathEncoding.h"
+#include "VxFileSystem.h"
 #include "VxUserConfigInternal.h"
 
 #include <SDL3/SDL.h>
@@ -720,7 +721,7 @@ XBOOL VxMoveWindow(WIN_HANDLE Win, int x, int y, int Width, int Height, XBOOL Re
 
 XString VxGetTempPath() {
 #if defined(__ANDROID__)
-    if (SDL_GetAndroidJNIEnv()) {
+    if (VxAndroidHasJVM()) {
         const char *cache = SDL_GetAndroidCachePath();
         return cache ? cache : "";
     }
@@ -737,8 +738,44 @@ XString VxGetTempPath() {
     const char *path = getenv("TMPDIR");
     if (!path || !*path) path = getenv("TMP");
     if (!path || !*path) path = getenv("TEMP");
+#ifdef __ANDROID__
+    return path && *path ? path : "/data/local/tmp/";
+#else
     return path && *path ? path : "/tmp/";
 #endif
+#endif
+}
+
+#ifdef __ANDROID__
+static XBOOL VxAndroidDirectoryBase(XString &base) {
+    if (VxAndroidHasJVM()) {
+        const char *root = SDL_GetAndroidInternalStoragePath();
+        if (!root || !*root)
+            return FALSE;
+        base = root;
+    } else {
+        base = VxGetCurrentDirectory();
+        if (!base.Length())
+            return FALSE;
+    }
+    base << '/';
+    return TRUE;
+}
+#endif
+
+static XBOOL VxCreateNativeDirectory(const char *path) {
+#ifdef __ANDROID__
+    if (!path || !*path)
+        return FALSE;
+    if (*path != '/' && !VxAndroidHasJVM()) {
+        XString absolute;
+        if (!VxAndroidDirectoryBase(absolute) || strlen(path) > XString::MAX_LENGTH - absolute.Length())
+            return FALSE;
+        absolute << path;
+        return SDL_CreateDirectory(absolute.CStr());
+    }
+#endif
+    return SDL_CreateDirectory(path);
 }
 
 XBOOL VxMakeDirectory(const char *path) {
@@ -748,7 +785,7 @@ XBOOL VxMakeDirectory(const char *path) {
         return FALSE;
     path = native.Begin();
 #endif
-    return SDL_CreateDirectory(path);
+    return VxCreateNativeDirectory(path);
 }
 
 XBOOL VxRemoveDirectory(const char *path) {
@@ -802,7 +839,7 @@ static XBOOL VxRemoveTreeEntry(const char *path, XBOOL root) {
     // Avoid enumeration for empty temporary directories.
     if (root && SDL_RemovePath(path))
         return TRUE;
-    return SDL_EnumerateDirectory(path, VxRemoveDirectoryEntry, NULL) && SDL_RemovePath(path);
+    return VxEnumerateDirectory(path, VxRemoveDirectoryEntry, NULL) && SDL_RemovePath(path);
 }
 
 #ifdef _WIN32
@@ -865,11 +902,8 @@ static XBOOL VxDirectoryTreePath(const char *path, XString &directory) {
     // Use the same storage root as SDL_EnumerateDirectory and SDL_RemovePath.
     if (*path != '/') {
 #ifdef SDL_PLATFORM_ANDROID
-        if (!SDL_GetAndroidJNIEnv()) return FALSE;
-        const char *base = SDL_GetAndroidInternalStoragePath();
-        if (!base || !*base)
+        if (!VxAndroidDirectoryBase(directory))
             return FALSE;
-        directory << base << '/';
 #else
         char *base = SDL_GetPrefPath("", "");
         if (!base)
@@ -902,8 +936,7 @@ XBOOL VxFileExists(const char *path) {
         return FALSE;
     path = native.Begin();
 #endif
-    SDL_PathInfo info;
-    return SDL_GetPathInfo(path, &info) && info.type == SDL_PATHTYPE_FILE;
+    return VxPathType(path) == SDL_PATHTYPE_FILE;
 }
 
 XBOOL VxDirectoryExists(const char *path) {
@@ -915,8 +948,7 @@ XBOOL VxDirectoryExists(const char *path) {
         return FALSE;
     path = native.Begin();
 #endif
-    SDL_PathInfo info;
-    return SDL_GetPathInfo(path, &info) && info.type == SDL_PATHTYPE_DIRECTORY;
+    return VxPathType(path) == SDL_PATHTYPE_DIRECTORY;
 }
 
 XBOOL VxCopyFile(const char *src, const char *dst, XBOOL failIfExists) {
@@ -1154,7 +1186,7 @@ XBOOL VxGetApplicationBasePath(char *path, size_t pathSize) {
     if (!path || pathSize == 0)
         return FALSE;
 #ifdef __ANDROID__
-    if (!SDL_GetAndroidJNIEnv()) {
+    if (!VxAndroidHasJVM()) {
         char file[PATH_MAX];
         if (!realpath("/proc/self/exe", file)) return FALSE;
         const char *slash = strrchr(file, '/');
@@ -1194,17 +1226,36 @@ XBOOL VxGetUserConfigPath(const char *appName, char *path, size_t pathSize) {
     return TRUE;
 }
 
-static XBOOL VxMakeNativeConfigPath(const XArray<char> &base, const char *prefix,
+static XBOOL VxMakeNativeConfigPath(const char *base, const char *prefix,
                                   const char *name, XString &path) {
-    size_t length = strlen(base.Begin());
+    size_t length = strlen(base);
     XBOOL separator = length && base[length - 1] != '/' && base[length - 1] != '\\';
     if (length + (separator ? 1 : 0) + strlen(prefix) + strlen(name) + 1 > XString::MAX_LENGTH)
         return SDL_SetError("Configuration path exceeds the legacy string limit");
-    path = base.Begin();
+    path = base;
     if (separator) path << '/';
     path << prefix << name << '/';
     return TRUE;
 }
+
+#ifdef __ANDROID__
+static XBOOL VxAndroidConfigPath(const char *name, XString &path) {
+    if (VxAndroidHasJVM()) {
+        // SDL's Android preference directory is shared by all profiles.
+        const char *root = SDL_GetAndroidInternalStoragePath();
+        return root && *root && VxMakeNativeConfigPath(root, "", name, path);
+    }
+
+    const char *root = getenv("XDG_CONFIG_HOME");
+    if (root && *root)
+        return VxMakeNativeConfigPath(root, "", name, path);
+    root = getenv("HOME");
+    // Android's shell defaults HOME to the read-only filesystem root.
+    if (!root || !*root || !strcmp(root, "/"))
+        return VxMakeNativeConfigPath(VxGetTempPath().CStr(), ".config/", name, path);
+    return VxMakeNativeConfigPath(root, ".config/", name, path);
+}
+#endif
 
 XBOOL VxGetUserConfigPath(const char *appName, XString &path) {
     path = "";
@@ -1218,14 +1269,14 @@ XBOOL VxGetUserConfigPath(const char *appName, XString &path) {
 #endif
     XString native;
     if (VxGetNativePathEnvironment(VxUserConfigHomeEnvironmentVariable(), base)) {
-        if (!VxMakeNativeConfigPath(base, "", name, native))
+        if (!VxMakeNativeConfigPath(base.Begin(), "", name, native))
             return FALSE;
     } else {
 #ifdef __ANDROID__
-        char *prefPath = SDL_GetAndroidJNIEnv() ? SDL_GetPrefPath("", name) : NULL;
+        if (!VxAndroidConfigPath(name, native))
+            return FALSE;
 #else
         char *prefPath = SDL_GetPrefPath("", name);
-#endif
         if (prefPath) {
             if (strlen(prefPath) > XString::MAX_LENGTH) {
                 SDL_free(prefPath);
@@ -1248,9 +1299,10 @@ XBOOL VxGetUserConfigPath(const char *appName, XString &path) {
                 prefix = ".config/";
             }
 #endif
-            if (!VxMakeNativeConfigPath(base, prefix, name, native))
+            if (!VxMakeNativeConfigPath(base.Begin(), prefix, name, native))
                 return FALSE;
         }
+#endif
     }
 #ifdef _WIN32
     XArray<char> ansi;
@@ -1391,7 +1443,7 @@ XString VxGetModuleFileName(INSTANCE_HANDLE Handle) {
         // Get current executable path
 #ifdef __ANDROID__
         char path[PATH_MAX];
-        if (!SDL_GetAndroidJNIEnv())
+        if (!VxAndroidHasJVM())
             return realpath("/proc/self/exe", path) ? path : "";
 #endif
         const char *basePath = SDL_GetBasePath();
@@ -1403,7 +1455,7 @@ XString VxGetModuleFileName(INSTANCE_HANDLE Handle) {
         return info.dli_fname;
     }
 #ifdef __ANDROID__
-    if (!SDL_GetAndroidJNIEnv()) return "";
+    if (!VxAndroidHasJVM()) return "";
 #endif
     const char *basePath = SDL_GetBasePath();
     return basePath ? basePath : "";
@@ -1498,13 +1550,13 @@ XBOOL VxCreateFileTree(const char *file) {
         *pch = '\0';
         
         // Check if directory exists, create if not
-        SDL_PathInfo info;
-        if (SDL_GetPathInfo(filepath.CStr(), &info)) {
-            if (info.type != SDL_PATHTYPE_DIRECTORY) {
+        const SDL_PathType type = VxPathType(filepath.CStr());
+        if (type != SDL_PATHTYPE_NONE) {
+            if (type != SDL_PATHTYPE_DIRECTORY) {
                 *pch = separator;
                 return FALSE;
             }
-        } else if (!SDL_CreateDirectory(filepath.CStr())) {
+        } else if (!VxCreateNativeDirectory(filepath.CStr())) {
             *pch = separator;
             return FALSE;
         }
