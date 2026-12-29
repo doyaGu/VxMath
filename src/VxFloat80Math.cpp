@@ -9,14 +9,67 @@
 #include <math.h>
 #include <string.h>
 
-#if !defined(VX_SIMD_SSE)
-static float VxFloat32Add(float first, float second) {
-    return x87_add_float(first, second);
-}
-static float VxFloat32Multiply(float first, float second) {
-    return x87_multiply_float(first, second);
-}
+// The original SIMD instructions round to nearest independently of the x87
+// control word. When flushing is enabled, only bounded products are safe.
+enum VxProductMode {
+    VX_PRODUCT_SOFTWARE,
+    VX_PRODUCT_BOUNDED,
+    VX_PRODUCT_HARDWARE
+};
+
+static VX_SIMD_INLINE VxProductMode VxGetProductMode() {
+#if FLT_EVAL_METHOD != 0 || defined(__FAST_MATH__) || (defined(_M_IX86) && _M_IX86_FP < 2)
+    return VX_PRODUCT_SOFTWARE;
+#elif X87_CERT_NEON || defined(_M_ARM64EC)
+#if defined(_MSC_VER)
+    const uint64_t control = (uint64_t)_ReadStatusReg(ARM64_FPCR);
+#else
+    uint64_t control;
+    __asm__ __volatile__("mrs %0, fpcr" : "=r"(control));
 #endif
+    if (control & 0x00c00002u) // RMode, AH
+        return VX_PRODUCT_SOFTWARE;
+    return control & 0x01000001u ? VX_PRODUCT_BOUNDED : VX_PRODUCT_HARDWARE; // FZ, FIZ
+#elif X87_CERT_SSE2 && !defined(__wasm__)
+    const unsigned control = _mm_getcsr();
+    if (control & _MM_ROUND_MASK)
+        return VX_PRODUCT_SOFTWARE;
+    return control & 0x8040u ? VX_PRODUCT_BOUNDED : VX_PRODUCT_HARDWARE; // FTZ, DAZ
+#else
+    return x87_cert_round_nearest() ? VX_PRODUCT_HARDWARE : VX_PRODUCT_SOFTWARE;
+#endif
+}
+
+static inline bool VxUseHardwareRounding() {
+    return VxGetProductMode() != VX_PRODUCT_SOFTWARE;
+}
+
+// Inspect the encoding even when the host treats subnormals as zero.
+static inline uint32_t VxFloatMagnitudeBits(float value) {
+    uint32_t bits;
+    memcpy(&bits, &value, sizeof(bits));
+    return bits & 0x7fffffffu;
+}
+
+// The operands are normal or zero and the caller has checked round-to-nearest.
+// Include the rounding of both interval endpoints in the error allowance.
+static inline bool VxRoundsToFloat(double value, double error) {
+    return (float)(value - error) == (float)(value + error);
+}
+
+// At or above 2^-39 every float is a multiple of 2^-62. Products and
+// every partial sum are multiples of 2^-124, including after cancellation.
+// Consequently neither input nor result flushing can change these operations.
+static const uint32_t VxProductMinimum = 0x2c000000u;
+
+static inline bool VxProductOperand(float value) {
+    const uint32_t bits = VxFloatMagnitudeBits(value);
+    return !bits || (bits >= VxProductMinimum && bits < 0x7f800000u);
+}
+
+static inline bool VxProductOperands(const VxVector &v) {
+    return VxProductOperand(v.x) && VxProductOperand(v.y) && VxProductOperand(v.z);
+}
 
 // These entry points return only values. Decode the caller's control word once
 // and use the stateless software operations throughout the expression.
@@ -41,16 +94,22 @@ static x87_float80_t VxExtendedLength(x87_ctx_t math, const VxVector &axis) {
     const x87_float80_t z = VxExtendedProduct(math, axis.z, axis.z);
     return x87_sqrt(math, x87_round_f32(math, x87_add(math, x87_add(math, x, y), z)));
 }
+
 // The stored square of the length, from binary64 with a bound on its distance from the x87's sum. False when not certain.
 static bool VxSquareLengthCertified(const VxVector &axis, float &square) {
+    if (!VxProductOperands(axis))
+        return false;
     const double sum = double(axis.x) * axis.x + double(axis.y) * axis.y + double(axis.z) * axis.z;
-    return x87_cert_to_float(sum, 4 * X87_CERT_U53_GUARD * sum, &square);
+    if (!(sum <= X87_CERT_F32_MAX) || !VxRoundsToFloat(sum, 6 * X87_CERT_U53_GUARD * sum))
+        return false;
+    square = (float)sum;
+    return true;
 }
 
 static float VxVectorLength(const VxVector &axis, bool storeRoot) {
     const x87_ctx_t math = x87_ctx_from_cw(VxGetFPUControlWord());
     float square;
-    if (math.fast_64rn && VxSquareLengthCertified(axis, square))
+    if (math.fast_64rn && VxUseHardwareRounding() && VxSquareLengthCertified(axis, square))
         return sqrtf(square);
     const x87_float80_t root = VxExtendedLength(math, axis);
     return x87_to_f32(math, storeRoot ? x87_round_f64(math, root) : root);
@@ -64,54 +123,82 @@ float Vx3DVectorLength(const VxVector &axis) {
     return VxVectorLength(axis, true);
 }
 
-static VxVector VxScaleVector(x87_ctx_t math, const VxVector &v, float scale) {
-    if (math.fast_64rn && x87_cert_round_nearest() && x87_cert_input_safe_f32(scale) &&
-        x87_cert_input_safe_f32(v.x) && x87_cert_input_safe_f32(v.y) && x87_cert_input_safe_f32(v.z))
+static VxVector VxScaleVector(x87_ctx_t math, const VxVector &v, float scale, bool hardware) {
+    if (hardware && VxProductOperand(scale) && VxProductOperands(v))
         return VxVector(v.x * scale, v.y * scale, v.z * scale);
     return VxVector(x87_to_f32(math, VxExtendedProduct(math, v.x, scale)),
                     x87_to_f32(math, VxExtendedProduct(math, v.y, scale)),
                     x87_to_f32(math, VxExtendedProduct(math, v.z, scale)));
 }
 
-static VxVector VxUnitVector(x87_ctx_t math, const VxVector &axis, bool storeRoot) {
-    float square, scale;
-    if (math.fast_64rn && VxSquareLengthCertified(axis, square) && square > 0) {
+static VxVector VxUnitVector(x87_ctx_t math, const VxVector &axis, bool storeRoot, bool hardware) {
+    float square;
+    if (hardware && VxSquareLengthCertified(axis, square) && square > 0) {
         const double quotient = 1.0 / sqrt(double(square));
-        if (x87_cert_to_float(quotient, 4 * X87_CERT_U53_GUARD * quotient, &scale))
-            return VxScaleVector(math, axis, scale);
+        // Nonzero components are at least 2^-39 and the checked square
+        // is below 2^114, so scaling by its reciprocal root stays normal.
+        if (VxRoundsToFloat(quotient, 6 * X87_CERT_U53_GUARD * quotient)) {
+            const float scale = (float)quotient;
+            return VxVector(axis.x * scale, axis.y * scale, axis.z * scale);
+        }
     }
     const x87_float80_t root = VxExtendedLength(math, axis);
     const x87_float80_t length = storeRoot ? x87_round_f64(math, root) : root;
     const float inverse = x87_to_f32(math, x87_div(math, x87_from_f32(1.0f), length));
-    return VxScaleVector(math, axis, inverse);
+    return VxScaleVector(math, axis, inverse, hardware);
 }
 
 const VxVector Normalize(const VxVector &input) {
-    return VxUnitVector(x87_ctx_from_cw(VxGetFPUControlWord()), input, false);
+    const x87_ctx_t math = x87_ctx_from_cw(VxGetFPUControlWord());
+    return VxUnitVector(math, input, false, math.fast_64rn && VxUseHardwareRounding());
 }
 
 VxVector Vx3DNormalizeVector(const VxVector &v, float scale) {
     const x87_ctx_t math = x87_ctx_from_cw(VxGetFPUControlWord());
-    return VxScaleVector(math, VxUnitVector(math, v, true), scale);
+    const bool hardware = math.fast_64rn && VxUseHardwareRounding();
+    return VxScaleVector(math, VxUnitVector(math, v, true, hardware), scale, hardware);
 }
 
-static float VxProductDifference(x87_ctx_t math, float a, float b, float c, float d) {
-    if (math.fast_64rn) {
+static float VxProductDifference(x87_ctx_t math, bool hardware, float a, float b, float c, float d) {
+    if (hardware) {
         // Each binary32 product is exact in binary64. Only the subtraction can round.
         const double difference = double(a) * b - double(c) * d;
-        float result;
-        if (x87_cert_to_float(difference, 2 * X87_CERT_U53_GUARD * fabs(difference), &result))
-            return result;
+        if (VxRoundsToFloat(difference, 4 * X87_CERT_U53_GUARD * fabs(difference)))
+            return (float)difference;
     }
     return x87_to_f32(math, x87_sub(math, VxExtendedProduct(math, a, b), VxExtendedProduct(math, c, d)));
 }
 
 VxVector Vx3DCrossProduct(const VxVector &a, const VxVector &b) {
     const x87_ctx_t math = x87_ctx_from_cw(VxGetFPUControlWord());
-    return VxVector(VxProductDifference(math, a.y, b.z, a.z, b.y),
-                    VxProductDifference(math, a.z, b.x, a.x, b.z),
-                    VxProductDifference(math, a.x, b.y, a.y, b.x));
+    const bool hardware = math.fast_64rn && VxUseHardwareRounding() &&
+                          VxProductOperands(a) && VxProductOperands(b);
+    return VxVector(VxProductDifference(math, hardware, a.y, b.z, a.z, b.y),
+                    VxProductDifference(math, hardware, a.z, b.x, a.x, b.z),
+                    VxProductDifference(math, hardware, a.x, b.y, a.y, b.x));
 }
+
+#if defined(VX_SIMD_SSE)
+// Dropping the sign and subtracting one maps both zeros to UINT_MAX.
+// Bias that unsigned range by INT32_MIN for the SSE2 signed comparison.
+static inline __m128i VxProductMask(__m128 value) {
+    const __m128i bits = _mm_castps_si128(value);
+    const __m128i key = _mm_add_epi32(_mm_add_epi32(bits, bits), _mm_set1_epi32(INT32_MAX));
+    const int limit = INT32_MIN + 2 * (int)VxProductMinimum - 2;
+    return _mm_cmpgt_epi32(key, _mm_set1_epi32(limit));
+}
+
+static inline __m128i VxProductMask(const VxMatrix &m, bool translate) {
+    const __m128i xy = _mm_and_si128(VxProductMask(_mm_loadu_ps(m[0])), VxProductMask(_mm_loadu_ps(m[1])));
+    const __m128i z = VxProductMask(_mm_loadu_ps(m[2]));
+    return _mm_and_si128(xy, translate ? _mm_and_si128(z, VxProductMask(_mm_loadu_ps(m[3]))) : z);
+}
+
+static inline bool VxProductOperands(const VxMatrix &a, const VxMatrix &b) {
+    const __m128i mask = _mm_and_si128(VxProductMask(a, true), VxProductMask(b, true));
+    return _mm_movemask_ps(_mm_castsi128_ps(mask)) == 15;
+}
+#endif
 
 void Vx3DMultiplyMatrix(VxMatrix &result, const VxMatrix &a, const VxMatrix &b) {
     if (&result == &a || &result == &b) {
@@ -140,70 +227,91 @@ void Vx3DMultiplyMatrix(VxMatrix &result, const VxMatrix &a, const VxMatrix &b) 
     } else {
         // The original evaluates the fourth column too and replaces only [3][3].
 #if defined(VX_SIMD_SSE)
-        const __m128 a0 = _mm_loadu_ps(a[0]), a1 = _mm_loadu_ps(a[1]);
-        const __m128 a2 = _mm_loadu_ps(a[2]), a3 = _mm_loadu_ps(a[3]);
-        __m128 rows[4];
-        for (int r = 0; r < 4; ++r) {
-            const __m128 x = _mm_mul_ps(a0, _mm_set1_ps(b[r][0]));
-            const __m128 y = _mm_mul_ps(a1, _mm_set1_ps(b[r][1]));
-            const __m128 z = _mm_mul_ps(a2, _mm_set1_ps(b[r][2]));
-            const __m128 xy = _mm_add_ps(x, y);
-            rows[r] = r == 3 ? _mm_add_ps(_mm_add_ps(z, a3), xy) : _mm_add_ps(xy, z);
+        const VxProductMode mode = VxGetProductMode();
+        if (mode != VX_PRODUCT_SOFTWARE && (mode == VX_PRODUCT_HARDWARE || VxProductOperands(a, b))) {
+            const __m128 a0 = _mm_loadu_ps(a[0]), a1 = _mm_loadu_ps(a[1]);
+            const __m128 a2 = _mm_loadu_ps(a[2]), a3 = _mm_loadu_ps(a[3]);
+            __m128 rows[4];
+            for (int r = 0; r < 4; ++r) {
+                const __m128 x = _mm_mul_ps(a0, _mm_set1_ps(b[r][0]));
+                const __m128 y = _mm_mul_ps(a1, _mm_set1_ps(b[r][1]));
+                const __m128 z = _mm_mul_ps(a2, _mm_set1_ps(b[r][2]));
+                const __m128 xy = _mm_add_ps(x, y);
+                rows[r] = r == 3 ? _mm_add_ps(_mm_add_ps(z, a3), xy) : _mm_add_ps(xy, z);
+            }
+            // [3][3] is set in the register: a row stored whole, patched and read back whole at once stalls the processor.
+            rows[3] = _mm_shuffle_ps(rows[3], _mm_unpackhi_ps(rows[3], _mm_set1_ps(1.0f)), _MM_SHUFFLE(1, 0, 1, 0));
+            for (int r = 0; r < 4; ++r)
+                _mm_storeu_ps(&result[r].x, rows[r]);
+            return;
         }
-        // [3][3] is set in the register: a row stored whole, patched and read back whole at once stalls the processor.
-        rows[3] = _mm_shuffle_ps(rows[3], _mm_unpackhi_ps(rows[3], _mm_set1_ps(1.0f)), _MM_SHUFFLE(1, 0, 1, 0));
-        for (int r = 0; r < 4; ++r)
-            _mm_storeu_ps(&result[r].x, rows[r]);
-#else
+#endif
         VxMatrix out;
         for (int r = 0; r < 4; ++r)
             for (int c = 0; c < 4; ++c) {
                 // The operand order selects the NaN that the original returns.
-                const float x = VxFloat32Multiply(b[r][0], a[0][c]);
-                const float y = VxFloat32Multiply(b[r][1], a[1][c]);
-                const float z = VxFloat32Multiply(b[r][2], a[2][c]);
-                const float xy = r == 2 ? VxFloat32Add(y, x) : VxFloat32Add(x, y);
-                out[r][c] = r == 3 ? VxFloat32Add(VxFloat32Add(z, a[3][c]), xy) : VxFloat32Add(xy, z);
+                const float x = x87_multiply_float(b[r][0], a[0][c]);
+                const float y = x87_multiply_float(b[r][1], a[1][c]);
+                const float z = x87_multiply_float(b[r][2], a[2][c]);
+                const float xy = r == 2 ? x87_add_float(y, x) : x87_add_float(x, y);
+                out[r][c] = r == 3 ? x87_add_float(x87_add_float(z, a[3][c]), xy) : x87_add_float(xy, z);
             }
         out[3][3] = 1;
         result = out;
-#endif
     }
 }
 
-void Vx3DRotateVector(VxVector *out, const VxMatrix &m, const VxVector *in) {
 #if defined(VX_SIMD_SSE)
-    const __m128 x = _mm_mul_ps(_mm_loadu_ps(m[0]), _mm_set1_ps(in->x));
-    const __m128 y = _mm_mul_ps(_mm_loadu_ps(m[1]), _mm_set1_ps(in->y));
-    const __m128 z = _mm_mul_ps(_mm_loadu_ps(m[2]), _mm_set1_ps(in->z));
-    VxSIMDStoreFloat3(&out->x, _mm_add_ps(_mm_add_ps(x, y), z));
-#else
-    VxVector result;
-    for (int c = 0; c < 3; ++c) {
-        const float x = VxFloat32Multiply(m[0][c], in->x);
-        const float y = VxFloat32Multiply(m[1][c], in->y);
-        const float z = VxFloat32Multiply(m[2][c], in->z);
-        result[c] = VxFloat32Add(VxFloat32Add(x, y), z);
-    }
-    *out = result;
-#endif
+static inline bool VxTransformOperands(const VxMatrix &m, const VxVector &v, bool translate) {
+    // Load the three coordinates without reading beyond the vector.
+    const __m128 yz = _mm_castsi128_ps(_mm_loadl_epi64(reinterpret_cast<const __m128i *>(&v.y)));
+    const __m128 yzx = _mm_movelh_ps(yz, _mm_set_ss(v.x));
+    const __m128i mask = _mm_and_si128(VxProductMask(m, translate), VxProductMask(yzx));
+    return (_mm_movemask_ps(_mm_castsi128_ps(mask)) & 7) == 7;
 }
-void Vx3DMultiplyMatrixVector(VxVector *out, const VxMatrix &m, const VxVector *in) {
-#if defined(VX_SIMD_SSE)
-    const __m128 x = _mm_mul_ps(_mm_loadu_ps(m[0]), _mm_set1_ps(in->x));
-    const __m128 y = _mm_mul_ps(_mm_loadu_ps(m[1]), _mm_set1_ps(in->y));
-    const __m128 z = _mm_mul_ps(_mm_loadu_ps(m[2]), _mm_set1_ps(in->z));
-    VxSIMDStoreFloat3(&out->x, _mm_add_ps(_mm_add_ps(_mm_add_ps(x, y), z), _mm_loadu_ps(m[3])));
-#else
+
+// Never evaluate the fourth column. It can contain a signaling NaN.
+static inline __m128 VxTransformRow(const float *row) {
+    const __m128 value = _mm_loadu_ps(row);
+    return _mm_shuffle_ps(value, value, _MM_SHUFFLE(0, 2, 1, 0));
+}
+#endif
+
+// Finish reading the input before writing an aliased vector. Directions
+// omit the final addition even for zero translations to preserve -0.
+static void VxTransformVectorFloat32(VxVector *out, const VxMatrix &m, const VxVector *in, bool translate) {
     VxVector result;
     for (int c = 0; c < 3; ++c) {
-        const float x = VxFloat32Multiply(m[0][c], in->x);
-        const float y = VxFloat32Multiply(m[1][c], in->y);
-        const float z = VxFloat32Multiply(m[2][c], in->z);
-        result[c] = VxFloat32Add(VxFloat32Add(VxFloat32Add(x, y), z), m[3][c]);
+        const float x = x87_multiply_float(m[0][c], in->x);
+        const float y = x87_multiply_float(m[1][c], in->y);
+        const float z = x87_multiply_float(m[2][c], in->z);
+        const float sum = x87_add_float(x87_add_float(x, y), z);
+        result[c] = translate ? x87_add_float(sum, m[3][c]) : sum;
     }
     *out = result;
+}
+
+static VX_SIMD_INLINE void VxTransformVector(VxVector *out, const VxMatrix &m, const VxVector *in, bool translate) {
+#if defined(VX_SIMD_SSE)
+    const VxProductMode mode = VxGetProductMode();
+    if (mode != VX_PRODUCT_SOFTWARE && (mode == VX_PRODUCT_HARDWARE || VxTransformOperands(m, *in, translate))) {
+        const __m128 x = _mm_mul_ps(VxTransformRow(m[0]), _mm_set1_ps(in->x));
+        const __m128 y = _mm_mul_ps(VxTransformRow(m[1]), _mm_set1_ps(in->y));
+        const __m128 z = _mm_mul_ps(VxTransformRow(m[2]), _mm_set1_ps(in->z));
+        const __m128 sum = _mm_add_ps(_mm_add_ps(x, y), z);
+        VxSIMDStoreFloat3(&out->x, translate ? _mm_add_ps(sum, VxTransformRow(m[3])) : sum);
+        return;
+    }
 #endif
+    VxTransformVectorFloat32(out, m, in, translate);
+}
+
+void Vx3DRotateVector(VxVector *out, const VxMatrix &m, const VxVector *in) {
+    VxTransformVector(out, m, in, false);
+}
+
+void Vx3DMultiplyMatrixVector(VxVector *out, const VxMatrix &m, const VxVector *in) {
+    VxTransformVector(out, m, in, true);
 }
 
 // Both take exact values, such as the binary64 product of two binary32 ones.
@@ -216,9 +324,17 @@ static x87_cert_dd_t VxCertifiedDifference(double first, double second) {
 }
 
 static inline float VxCertifiedStore(bool &certain, const x87_cert_dd_t &value) {
-    float stored = 0.0f;
-    certain &= x87_cert_dd_to_float(value, &stored);
-    return stored;
+    // Products of the checked matrix entries stay normal in binary64.
+    // Only the binary32 store can underflow. Retain the sign of exact zero.
+    const double magnitude = fabs(value.hi);
+    const double error = fabs(value.lo) + value.err;
+    if (magnitude == 0.0 && error == 0.0)
+        return (float)value.hi;
+    if (magnitude >= X87_CERT_F32_MIN && magnitude <= X87_CERT_F32_MAX &&
+        (error == 0.0 || VxRoundsToFloat(value.hi, error + 2 * X87_CERT_U53_GUARD * magnitude)))
+        return (float)value.hi;
+    certain = false;
+    return 0.0f;
 }
 
 static inline double VxFloatProduct(float first, float second) {
@@ -231,7 +347,8 @@ static bool VxInverseCertified(VxMatrix &result, const VxMatrix &m) {
     bool certain = true;
     for (int r = 0; r < 4; ++r)
         for (int c = 0; c < 3; ++c)
-            certain &= x87_cert_input_safe_f32(m[r][c]);
+            if (!x87_cert_input_safe_f32(m[r][c]))
+                return false;
 
     const double firstPair = VxFloatProduct(m[1][1], m[2][2]), lastPair = VxFloatProduct(m[1][2], m[2][1]);
     const float firstSaved = VxCertifiedStore(certain, x87_cert_dd_exact(firstPair)),
@@ -244,7 +361,8 @@ static bool VxInverseCertified(VxMatrix &result, const VxMatrix &m) {
         x87_cert_dd_neg(x87_cert_dd_mul_f64(VxFloatProduct(m[1][0], m[2][2]), m[0][1])),
         x87_cert_dd_neg(x87_cert_dd_mul_f64(lastPair, m[0][0]))};
     x87_cert_dd_t positive = x87_cert_dd_exact(0.0), negative = positive;
-    for (const x87_cert_dd_t &term : terms) {
+    for (int i = 0; i < 6; ++i) {
+        const x87_cert_dd_t &term = terms[i];
         x87_cert_dd_t &sum = term.hi < 0.0 ? negative : positive;
         sum = x87_cert_dd_add(sum, term);
     }
@@ -288,7 +406,7 @@ static bool VxInverseCertified(VxMatrix &result, const VxMatrix &m) {
 
 void Vx3DInverseMatrix(VxMatrix &result, const VxMatrix &source) {
     const x87_ctx_t math = x87_ctx_from_cw(VxGetFPUControlWord());
-    if (math.fast_64rn && VxInverseCertified(result, source))
+    if (math.fast_64rn && VxUseHardwareRounding() && VxInverseCertified(result, source))
         return;
     const VxMatrix m = source;
     const x87_float80_t zero = x87_from_f32(0.0f);
@@ -350,27 +468,6 @@ void Vx3DInverseMatrix(VxMatrix &result, const VxMatrix &source) {
     result = out;
 }
 
-static bool VxUseHardwareRounding() {
-#if FLT_EVAL_METHOD == 0 && (!defined(_M_IX86) || _M_IX86_FP >= 2) && !defined(__FAST_MATH__)
-    return x87_cert_round_nearest();
-#else
-    return false;
-#endif
-}
-
-// Inspect the encoding even when the host treats subnormals as zero.
-static inline uint32_t VxFloatMagnitudeBits(float value) {
-    uint32_t bits;
-    memcpy(&bits, &value, sizeof(bits));
-    return bits & 0x7fffffffu;
-}
-
-// The operands are normal or zero and the caller has checked round-to-nearest.
-// Include the rounding of both interval endpoints in the error allowance.
-static inline bool VxRotationRoundsToFloat(double value, double error) {
-    return (float)(value - error) == (float)(value + error);
-}
-
 // Only the float stores of FSIN and FCOS are needed. For |angle| <= 4096
 // the quadrant fits in 12 bits, so its product with the leading 33 bits
 // of pi/2 is exact. The difference from x87's 66-bit reduction is < 1e-17.
@@ -392,8 +489,8 @@ static bool VxSinCosCertified(float angle, float &s, float &c) {
     const double cp = 1.0 / 40320 + t * (-1.0 / 3628800 + t * (1.0 / 479001600 - t / 87178291200.0));
     const double sine = x * (1.0 + t * (-1.0 / 6 + t * (1.0 / 120 + t * (-1.0 / 5040 + t * sp))));
     const double cosine = 1.0 + t * (-1.0 / 2 + t * (1.0 / 24 + t * (-1.0 / 720 + t * cp)));
-    if (!VxRotationRoundsToFloat(sine, 1e-13 * fabs(x) + 2e-17) ||
-        !VxRotationRoundsToFloat(cosine, 1e-13))
+    if (!VxRoundsToFloat(sine, 1e-13 * fabs(x) + 2e-17) ||
+        !VxRoundsToFloat(cosine, 1e-13))
         return false;
     const float a = (float)sine, b = (float)cosine;
     const unsigned q = (unsigned)quadrant;
@@ -505,18 +602,18 @@ static bool VxRotationMatrix(VxMatrix &matrix, const VxVector &axis, float s, fl
     if (math.fast_64rn) {
         const double relative = 4 * X87_CERT_U53_GUARD;
         const double diagonal = 8 * X87_CERT_U53_GUARD;
-        if (!VxRotationRoundsToFloat(xyt, relative * fabs(xyt)) ||
-            !VxRotationRoundsToFloat(xzt, relative * fabs(xzt)) ||
-            !VxRotationRoundsToFloat(m00, diagonal * (fabs(c) + xx)) ||
-            !VxRotationRoundsToFloat(m11, diagonal * (fabs(c) + yy)) ||
-            !VxRotationRoundsToFloat(m22, diagonal * (fabs(c) + zz)))
+        if (!VxRoundsToFloat(xyt, relative * fabs(xyt)) ||
+            !VxRoundsToFloat(xzt, relative * fabs(xzt)) ||
+            !VxRoundsToFloat(m00, diagonal * (fabs(c) + xx)) ||
+            !VxRoundsToFloat(m11, diagonal * (fabs(c) + yy)) ||
+            !VxRoundsToFloat(m22, diagonal * (fabs(c) + zz)))
             return false;
         // With unit multipliers each sum is of two binary32 values. It
         // rounds to the same float at both precisions, including ties.
         if (!(fabsf(s) == 1.0f && tf == 1.0f) &&
-            (!VxRotationRoundsToFloat(m10, relative * fabs(m10)) ||
-             !VxRotationRoundsToFloat(m12, relative * fabs(m12)) ||
-             !VxRotationRoundsToFloat(m21, relative * fabs(m21))))
+            (!VxRoundsToFloat(m10, relative * fabs(m10)) ||
+             !VxRoundsToFloat(m12, relative * fabs(m12)) ||
+             !VxRoundsToFloat(m21, relative * fabs(m21))))
             return false;
     }
     matrix[0].Set((float)m00, (float)xyt - (float)zs, ys + (float)xzt, 0.0f);
