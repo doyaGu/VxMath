@@ -353,12 +353,11 @@ TEST_F(AnsiPathEncodingTest, ApplicationAndModulePathsReturnAnsiBytes) {
     ASSERT_TRUE(VxGetApplicationBasePath(path, sizeof(path)));
     EXPECT_STREQ(expected.CStr(), path);
     EXPECT_TRUE(VxDirectoryExists(path));
-#ifdef _WIN32
-    expected << "AnsiPathEncodingTest.exe";
-#endif
+    expected << VX_PATH_TEST_EXECUTABLE;
     EXPECT_EQ(expected, VxGetModuleFileName(NULL));
     EXPECT_EQ(expected.Length(), VxGetModuleFileName(NULL, path, sizeof(path)));
     EXPECT_STREQ(expected.CStr(), path);
+    EXPECT_TRUE(VxFileExists(path));
 }
 
 TEST_F(AnsiPathEncodingTest, SharedLibraryLoadsFromTheChineseDirectory) {

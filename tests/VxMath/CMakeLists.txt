@@ -280,6 +280,7 @@ foreach (TEST_SOURCE ${VXMATH_TEST_SOURCES})
 endforeach ()
 
 target_compile_definitions(AnsiPathEncodingTest PRIVATE
+        VX_PATH_TEST_EXECUTABLE="$<TARGET_FILE_NAME:AnsiPathEncodingTest>"
         VX_PATH_TEST_LIBRARY="$<TARGET_FILE:SDL3::SDL3>")
 
 # Static linkage lets the allocation-failure test intercept the pixel copy's
