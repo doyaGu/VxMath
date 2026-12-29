@@ -82,6 +82,36 @@ static bool VxOBBRadiusContains(VxFloatContext &context, const float *radiusPair
     return VxFloat80Compare(context, radius, VxFloat80Absolute(context, projection)) != VXFLOAT_LESS;
 }
 
+#if defined(VX_SIMD_SSE)
+static inline __m128 VxOBBAbs(__m128 v) {
+    return _mm_andnot_ps(_mm_set1_ps(-0.0f), v);
+}
+
+static inline __m128 VxOBBRotate(__m128 v) {
+    return _mm_shuffle_ps(v, v, _MM_SHUFFLE(3, 0, 2, 1));
+}
+
+static inline __m128 VxOBBCombine(__m128 x, __m128 first, __m128 y, __m128 second, __m128 z, __m128 third) {
+    return _mm_add_ps(_mm_add_ps(_mm_mul_ps(x, first), _mm_mul_ps(y, second)), _mm_mul_ps(z, third));
+}
+
+static inline __m128 VxOBBExtents(const VxOBB &box) {
+    const __m128 last = _mm_loadu_ps(&box.m_Axis[2].z);
+    return _mm_shuffle_ps(last, last, _MM_SHUFFLE(0, 3, 2, 1));
+}
+
+static inline __m128 VxOBBInvalidAxis(__m128 axis) {
+    return _mm_cmpnle_ps(VxOBBAbs(axis), _mm_set1_ps(1.1f));
+}
+
+static inline bool VxOBBSeparated(__m128 &uncertain, __m128 margin, __m128 radius, __m128 projection) {
+    const __m128 gap = _mm_sub_ps(VxOBBAbs(projection), radius);
+    const __m128 lower = _mm_xor_ps(_mm_set1_ps(-0.0f), margin);
+    uncertain = _mm_or_ps(uncertain, _mm_cmpnlt_ps(gap, lower));
+    return (_mm_movemask_ps(_mm_cmpgt_ps(gap, margin)) & 7) != 0;
+}
+#endif
+
 // The fifteen tests in float arithmetic, for boxes that are clearly apart or clearly overlap on every axis. False when no
 // test shows them apart and one is closer than the margin: the exact arithmetic below decides then.
 //
@@ -92,45 +122,28 @@ static bool VxOBBRadiusContains(VxFloatContext &context, const float *radiusPair
 // 3e-5 is 251 u; 1e-30 covers what underflows.
 static bool VxOBBOverlapEstimate(const VxOBB &a, const VxOBB &b, XBOOL &overlap) {
 #if defined(VX_SIMD_SSE)
-    const __m128 sign = _mm_set1_ps(-0.0f);
-    const auto absolute = [&](__m128 v) { return _mm_andnot_ps(sign, v); };
-    const auto splat = [](float value) { return _mm_set1_ps(value); };
-    // x * first + y * second + z * third
-    const auto combine = [](__m128 x, __m128 first, __m128 y, __m128 second, __m128 z, __m128 third) {
-        return _mm_add_ps(_mm_add_ps(_mm_mul_ps(x, first), _mm_mul_ps(y, second)), _mm_mul_ps(z, third));
-    };
-    const auto next = [](__m128 v) { return _mm_shuffle_ps(v, v, _MM_SHUFFLE(3, 0, 2, 1)); };
-
-    // The fourth element of a vector is never used: a row's is the number that follows it in the box.
-    const auto extents = [](const VxOBB &box) {
-        const __m128 last = _mm_loadu_ps(&box.m_Axis[2].z);
-        return _mm_shuffle_ps(last, last, _MM_SHUFFLE(0, 3, 2, 1));
-    };
     __m128 ax = _mm_loadu_ps(&a.m_Axis[0].x), ay = _mm_loadu_ps(&a.m_Axis[1].x);
     __m128 az = _mm_loadu_ps(&a.m_Axis[2].x), aw = _mm_setzero_ps();
     __m128 bx = _mm_loadu_ps(&b.m_Axis[0].x), by = _mm_loadu_ps(&b.m_Axis[1].x);
     __m128 bz = _mm_loadu_ps(&b.m_Axis[2].x), bw = _mm_setzero_ps();
     _MM_TRANSPOSE4_PS(ax, ay, az, aw);
     _MM_TRANSPOSE4_PS(bx, by, bz, bw);
-    const __m128 e = extents(a), f = extents(b);
+    const __m128 e = VxOBBExtents(a), f = VxOBBExtents(b);
 
     const __m128 distance = _mm_sub_ps(_mm_loadu_ps(&b.m_Center.x), _mm_loadu_ps(&a.m_Center.x));
-    __m128 size = _mm_add_ps(_mm_add_ps(absolute(e), absolute(f)), absolute(distance));
-    size = _mm_add_ps(_mm_add_ps(size, next(size)), next(next(size)));
-    const __m128 margin = _mm_add_ps(_mm_mul_ps(splat(3e-5f), _mm_shuffle_ps(size, size, 0)), splat(1e-30f));
-    const auto outside = [&](__m128 v) { return _mm_cmpnle_ps(absolute(v), splat(1.1f)); };
-    const __m128 unfit = _mm_or_ps(_mm_or_ps(_mm_or_ps(outside(ax), outside(ay)), _mm_or_ps(outside(az), outside(bx))),
-                                   _mm_or_ps(_mm_or_ps(outside(by), outside(bz)), _mm_cmpnlt_ps(margin, splat(1e30f))));
+    __m128 size = _mm_add_ps(_mm_add_ps(VxOBBAbs(e), VxOBBAbs(f)), VxOBBAbs(distance));
+    size = _mm_add_ps(_mm_add_ps(size, VxOBBRotate(size)), VxOBBRotate(VxOBBRotate(size)));
+    const __m128 margin =
+        _mm_add_ps(_mm_mul_ps(_mm_set1_ps(3e-5f), _mm_shuffle_ps(size, size, 0)), _mm_set1_ps(1e-30f));
+    const __m128 unfit = _mm_or_ps(
+        _mm_or_ps(_mm_or_ps(VxOBBInvalidAxis(ax), VxOBBInvalidAxis(ay)),
+                  _mm_or_ps(VxOBBInvalidAxis(az), VxOBBInvalidAxis(bx))),
+        _mm_or_ps(_mm_or_ps(VxOBBInvalidAxis(by), VxOBBInvalidAxis(bz)), _mm_cmpnlt_ps(margin, _mm_set1_ps(1e30f))));
     if (_mm_movemask_ps(unfit))
         return false;
 
     // Three tests at a time.
     __m128 uncertain = _mm_setzero_ps();
-    const auto apart = [&](__m128 radius, __m128 projection) {
-        const __m128 gap = _mm_sub_ps(absolute(projection), radius);
-        uncertain = _mm_or_ps(uncertain, _mm_cmpnlt_ps(gap, _mm_xor_ps(sign, margin)));
-        return (_mm_movemask_ps(_mm_cmpgt_ps(gap, margin)) & 7) != 0;
-    };
 
     overlap = FALSE;
     const __m128 dx = _mm_shuffle_ps(distance, distance, 0x00), dy = _mm_shuffle_ps(distance, distance, 0x55);
@@ -138,33 +151,40 @@ static bool VxOBBOverlapEstimate(const VxOBB &a, const VxOBB &b, XBOOL &overlap)
     __m128 r[3], s[3];
     for (int i = 0; i < 3; ++i) {
         const VxVector &axis = a.m_Axis[i];
-        r[i] = combine(splat(axis.x), bx, splat(axis.y), by, splat(axis.z), bz);
-        s[i] = absolute(r[i]);
+        r[i] = VxOBBCombine(_mm_set1_ps(axis.x), bx, _mm_set1_ps(axis.y), by, _mm_set1_ps(axis.z), bz);
+        s[i] = VxOBBAbs(r[i]);
     }
-    const __m128 translation = combine(dx, ax, dy, ay, dz, az);
+    const __m128 translation = VxOBBCombine(dx, ax, dy, ay, dz, az);
     __m128 sx = s[0], sy = s[1], sz = s[2], sw = _mm_setzero_ps();
     _MM_TRANSPOSE4_PS(sx, sy, sz, sw);
-    if (apart(_mm_add_ps(e, combine(splat(b.m_Extents.x), sx, splat(b.m_Extents.y), sy, splat(b.m_Extents.z), sz)), translation))
+    if (VxOBBSeparated(uncertain, margin,
+                       _mm_add_ps(e, VxOBBCombine(_mm_set1_ps(b.m_Extents.x), sx, _mm_set1_ps(b.m_Extents.y), sy,
+                                                  _mm_set1_ps(b.m_Extents.z), sz)),
+                       translation))
         return true;
-    if (apart(_mm_add_ps(f, combine(splat(a.m_Extents.x), s[0], splat(a.m_Extents.y), s[1], splat(a.m_Extents.z), s[2])),
-              combine(dx, bx, dy, by, dz, bz)))
+    if (VxOBBSeparated(uncertain, margin,
+                       _mm_add_ps(f, VxOBBCombine(_mm_set1_ps(a.m_Extents.x), s[0], _mm_set1_ps(a.m_Extents.y), s[1],
+                                                  _mm_set1_ps(a.m_Extents.z), s[2])),
+                       VxOBBCombine(dx, bx, dy, by, dz, bz)))
         return true;
 
     float t[4];
     _mm_storeu_ps(t, translation);
-    const __m128 f1 = next(f), f2 = next(f1);
+    const __m128 f1 = VxOBBRotate(f), f2 = VxOBBRotate(f1);
     for (int i = 0; i < 3; ++i) {
         const int u = (i + 1) % 3, v = (i + 2) % 3;
-        const __m128 s1 = next(s[i]), s2 = next(s1);
-        const __m128 radius = _mm_add_ps(_mm_add_ps(_mm_mul_ps(s[u], splat(a.m_Extents[v])), _mm_mul_ps(s[v], splat(a.m_Extents[u]))),
-                                         _mm_add_ps(_mm_mul_ps(s2, f1), _mm_mul_ps(s1, f2)));
-        if (apart(radius, _mm_sub_ps(_mm_mul_ps(splat(t[v]), r[u]), _mm_mul_ps(splat(t[u]), r[v]))))
+        const __m128 s1 = VxOBBRotate(s[i]), s2 = VxOBBRotate(s1);
+        const __m128 radius = _mm_add_ps(
+            _mm_add_ps(_mm_mul_ps(s[u], _mm_set1_ps(a.m_Extents[v])), _mm_mul_ps(s[v], _mm_set1_ps(a.m_Extents[u]))),
+            _mm_add_ps(_mm_mul_ps(s2, f1), _mm_mul_ps(s1, f2)));
+        if (VxOBBSeparated(uncertain, margin, radius,
+                           _mm_sub_ps(_mm_mul_ps(_mm_set1_ps(t[v]), r[u]), _mm_mul_ps(_mm_set1_ps(t[u]), r[v]))))
             return true;
     }
     overlap = TRUE;
     return (_mm_movemask_ps(uncertain) & 7) == 0;
 #else
-    (void) a, (void) b, (void) overlap;
+    (void)a, (void)b, (void)overlap;
     return false;
 #endif
 }
