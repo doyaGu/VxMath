@@ -2,7 +2,7 @@
 
 #include "VxFPUControlWord.h"
 #include "VxScalar.h"
-#include "VxVector.h"
+#include "VxMatrix.h"
 #if VXMATH_ENABLE_X87_EMULATION
 #include "VxFloat80.h"
 #endif
@@ -20,6 +20,40 @@ class ScalarArithmeticTest : public ::testing::Test {
 
     void TearDown() override { VxSetFPUControlWord(SavedWord); }
 };
+
+TEST_F(ScalarArithmeticTest, PointAndDirectionPreserveTheirStorageBoundaries) {
+    const float halfUlp = 1.0f / 16777216.0f;
+    VxMatrix m;
+    m.Clear();
+    m[0].Set(1, 1, -0.0f);
+    m[1].Set(0, halfUlp, -0.0f);
+    m[2].Set(halfUlp, halfUlp, -0.0f);
+    m[3].Set(halfUlp, 0, 0);
+    const VxVector input(1, 1, 1);
+    VxVector direction = input, point = input;
+    Vx3DRotateVector(&direction, m, &direction);
+    Vx3DMultiplyMatrixVector(&point, m, &point);
+    // The emulated instructions round each addition. Native transforms
+    // accumulate in double and round once when storing the coordinate.
+    const float rounded = VXMATH_ENABLE_X87_EMULATION ? 1.0f : 1.0f + 2 * halfUlp;
+    EXPECT_EQ(1.0f, direction.x);
+    EXPECT_EQ(rounded, direction.y);
+    EXPECT_EQ(rounded, point.x);
+    EXPECT_EQ(rounded, point.y);
+    uint32_t directionBits, pointBits;
+    memcpy(&directionBits, &direction.z, sizeof(directionBits));
+    memcpy(&pointBits, &point.z, sizeof(pointBits));
+    EXPECT_EQ(0x80000000u, directionBits);
+    EXPECT_EQ(0u, pointBits);
+
+    // The translation row groups (z + translation) before adding (x + y).
+    VxMatrix right = VxMatrix::Identity(), product;
+    right[3].Set(1, 1, 1);
+    Vx3DMultiplyMatrix(product, m, right);
+    EXPECT_EQ(1.0f + 2 * halfUlp, product[3][0]);
+    Vx3DMultiplyMatrix(right, m, right);
+    EXPECT_EQ(1.0f + 2 * halfUlp, right[3][0]);
+}
 
 TEST_F(ScalarArithmeticTest, EnvironmentInitializationIsIdempotentAndPreservesUnrelatedControlBits) {
     VxSetFPUControlWord(static_cast<XWORD>(VxGetFPUControlWord() | 0x0f00));

@@ -1294,20 +1294,16 @@ VX_SIMD_INLINE void VxSIMDTransposeMatrixM(VxMatrix *result, const VxMatrix *a) 
 }
 
 VX_SIMD_INLINE void VxSIMDMultiplyMatrixVector(VxVector *result, const VxMatrix *mat, const VxVector *v) noexcept {
-    const __m128d vx = _mm_set1_pd(double(v->x)), vy = _mm_set1_pd(double(v->y)), vz = _mm_set1_pd(double(v->z));
-    const __m128d rows[4][2] = {
-        {_mm_cvtps_pd(_mm_loadu_ps(&(*mat)[0][0])), _mm_set_pd(0.0, double((*mat)[0][2]))},
-        {_mm_cvtps_pd(_mm_loadu_ps(&(*mat)[1][0])), _mm_set_pd(0.0, double((*mat)[1][2]))},
-        {_mm_cvtps_pd(_mm_loadu_ps(&(*mat)[2][0])), _mm_set_pd(0.0, double((*mat)[2][2]))},
-        {_mm_cvtps_pd(_mm_loadu_ps(&(*mat)[3][0])), _mm_set_pd(0.0, double((*mat)[3][2]))}
-    };
-    __m128 parts[2];
-    for (int half = 0; half < 2; ++half) {
-        const __m128d x = _mm_mul_pd(rows[0][half], vx), y = _mm_mul_pd(rows[1][half], vy), z = _mm_mul_pd(rows[2][half], vz);
-        const __m128d sum = _mm_add_pd(_mm_add_pd(_mm_add_pd(x, y), z), rows[3][half]);
-        parts[half] = _mm_cvtpd_ps(sum);
-    }
-    VxSIMDStoreFloat3(&result->x, _mm_movelh_ps(parts[0], parts[1]));
+    const double x = v->x, y = v->y, z = v->z;
+    const __m128d ax = _mm_cvtps_pd(_mm_loadu_ps(&(*mat)[0][0]));
+    const __m128d ay = _mm_cvtps_pd(_mm_loadu_ps(&(*mat)[1][0]));
+    const __m128d az = _mm_cvtps_pd(_mm_loadu_ps(&(*mat)[2][0]));
+    const __m128d translation = _mm_cvtps_pd(_mm_loadu_ps(&(*mat)[3][0]));
+    const __m128d xy = VxSIMDMatrixAffineSum(_mm_mul_pd(ax, _mm_set1_pd(x)), _mm_mul_pd(ay, _mm_set1_pd(y)),
+                                             _mm_mul_pd(az, _mm_set1_pd(z)), translation);
+    const float resultZ = VxMatrixAffineSum(x * (*mat)[0][2], y * (*mat)[1][2], z * (*mat)[2][2], (*mat)[3][2]);
+    _mm_storel_epi64(reinterpret_cast<__m128i *>(&result->x), _mm_castps_si128(_mm_cvtpd_ps(xy)));
+    result->z = resultZ;
 }
 
 VX_SIMD_INLINE void VxSIMDMultiplyMatrixVector4(VxVector4 *result, const VxMatrix *mat, const VxVector4 *v) noexcept {
