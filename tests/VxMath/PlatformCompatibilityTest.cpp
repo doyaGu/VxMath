@@ -13,6 +13,7 @@
 #ifdef __ANDROID__
 #include <SDL3/SDL_filesystem.h>
 #include <SDL3/SDL_system.h>
+#include <pthread.h>
 #include <unistd.h>
 #include "VxMemoryMappedFile.h"
 
@@ -42,6 +43,41 @@ TEST(AndroidPaths, RuntimePathsAndFileReads) {
     VxMemoryMappedFile missing("missing-directory/no-such-file.cmo");
     EXPECT_EQ(VxMMF_FileOpen, missing.GetErrorType());
     EXPECT_FALSE(VxFileExists("missing-directory/no-such-file.cmo"));
+}
+
+struct AndroidFileRead {
+    const char *Name;
+    bool Success;
+};
+
+static void *ReadAndroidFile(void *data) {
+    AndroidFileRead *read = static_cast<AndroidFileRead *>(data);
+    const XString temp = VxGetTempPath();
+    VxMemoryMappedFile file(read->Name);
+    read->Success = VxDirectoryExists(temp.CStr()) && VxFileExists(read->Name) && file.IsValid() &&
+                    file.GetFileSize() == 4 && memcmp(file.GetBase(), "nemo", 4) == 0;
+    return NULL;
+}
+
+TEST(AndroidPaths, WorkerReadsTheSameNativeFile) {
+    XString path = VxGetTempPath();
+    path << "/vx-worker-" << (int)getpid();
+    FILE *file = fopen(path.CStr(), "wb");
+    ASSERT_NE(nullptr, file);
+    const size_t written = fwrite("nemo", 1, 4, file);
+    EXPECT_EQ(0, fclose(file));
+    ASSERT_EQ(4u, written);
+
+    // SDL thread startup looks up Java application metadata even in a native process.
+    AndroidFileRead worker = {path.CStr(), false};
+    AndroidFileRead caller = {path.CStr(), false};
+    pthread_t thread;
+    ASSERT_EQ(0, pthread_create(&thread, NULL, ReadAndroidFile, &worker));
+    ReadAndroidFile(&caller);
+    ASSERT_EQ(0, pthread_join(thread, NULL));
+    EXPECT_EQ(0, remove(path.CStr()));
+    EXPECT_TRUE(caller.Success);
+    EXPECT_TRUE(worker.Success);
 }
 
 TEST(AndroidPaths, RelativeTreeUsesTheRuntimeDirectory) {

@@ -14,8 +14,8 @@
 
 // SDL falls back to the Java asset manager even for missing absolute paths.
 static inline bool VxAndroidHasJVM() {
-    static const bool available = SDL_GetAndroidJNIEnv() != NULL;
-    return available;
+    // The VM may become available after the first native file access.
+    return SDL_GetAndroidJNIEnv() != NULL;
 }
 
 static inline Sint64 SDLCALL VxAndroidFileSize(void *data) {
