@@ -144,12 +144,11 @@ inline float Vx3DMatrixDeterminant(const VxMatrix &Mat);
  * @param Vector The finite nonzero axis, normalized internally.
  * @param Angle The angle of rotation in radians.
  */
+#if VXMATH_ENABLE_X87_EMULATION
+VX_EXPORT void Vx3DMatrixFromRotation(VxMatrix &ResultMat, const VxVector &Vector, float Angle);
+#else
 inline void Vx3DMatrixFromRotation(VxMatrix &ResultMat, const VxVector &Vector, float Angle);
-
-/// Use the original processor's reciprocal length estimate for x87 rotation.
-/// Native builds normalize the axis directly, as in Vx3DMatrixFromRotation.
-inline void Vx3DMatrixFromRotationWithAxisEstimate(VxMatrix &ResultMat, const VxVector &Axis,
-                                                   float Angle, float InverseLength);
+#endif
 
 /**
  * @brief Creates a transformation matrix that rotates around a specific origin point.
@@ -171,10 +170,6 @@ inline void Vx3DMatrixFromRotationAndOrigin(VxMatrix &ResultMat, const VxVector 
  */
 #if VXMATH_ENABLE_X87_EMULATION
 VX_EXPORT void Vx3DMatrixFromEulerAngles(VxMatrix &Mat, float eax, float eay, float eaz);
-
-/// The original's Vx3DMatrixFromRotation (0x2429AF90) from an axis as the original's normalization leaves it (an
-/// estimate on an SSE CPU, so that is the caller's), sixteen floats by rows, at the thread's precision.
-VX_EXPORT void vx_x87_matrix_from_rotation(float *m, const float *axis, float angle);
 #else
 inline void Vx3DMatrixFromEulerAngles(VxMatrix &Mat, float eax, float eay, float eaz);
 #endif

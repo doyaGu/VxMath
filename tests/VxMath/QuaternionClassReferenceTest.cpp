@@ -126,13 +126,20 @@ static QuaternionClassChecks QuaternionClassAxisEuler() {
         VxQuaternion constructed(direction,angle), rotation;
         rotation.FromRotation(direction,angle);
         float expected[4] = {0,0,0,cosine};
+#if VXMATH_ENABLE_X87_EMULATION
+        // VxMath.dll FromRotation with a principal axis of length 3.
+        expected[axis] = 0.295451522f;
+        expected[3] = 0.955325305f;
+#else
         expected[axis] = sine;
+#endif
         checks.Value(constructed,expected[0],expected[1],expected[2],expected[3],.000002f);
         checks.Value(rotation,expected[0],expected[1],expected[2],expected[3],.000002f);
         float euler[3] = {0,0,0};
         euler[axis] = angle;
         rotation.FromEulerAngles(euler[0],euler[1],euler[2]);
         expected[axis] = -sine;
+        expected[3] = cosine;
         checks.Value(rotation,expected[0],expected[1],expected[2],expected[3],.000002f);
         float returned[3] = {9,9,9};
         rotation.ToEulerAngles(returned,returned+1,returned+2);

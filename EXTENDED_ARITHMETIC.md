@@ -134,6 +134,40 @@ build time. Callers continue using `Vx3DMultiplyMatrix`, `Vx3DInverseMatrix`,
 `VxIntersect::OBBOBB`. Their original float stores and operation order are part
 of the implementation, including zero, overflow and contact boundaries.
 
+With emulation enabled, `Vx3DMatrixFromRotation` reproduces the original SSE
+axis normalization before evaluating the matrix in x87 precision. The squared
+length sums the binary32 squares in the order (Z + X) + Y. The reciprocal
+square root uses the Intel RSQRTSS interval midpoint and an integer rounding
+comparison. No host estimate instruction or lookup table is required.
+This also affects pivot rotations and quaternions built from an axis and angle.
+Native builds retain the double-precision axis normalization. Neither mode
+changes the general `VxVector::Normalize` routine.
+
+The axis uses binary32 round-to-nearest independently of the x87 control
+word. When the host provides those operations and nonzero components are
+between 2^-12 and 2^12, all products stay in range. Otherwise libx87
+performs the same binary32 operations.
+
+Axis-angle rotations and the first two Euler angles store both sine and
+cosine in binary32. The third Euler cosine remains in its x87 register.
+For stored pairs with |angle| between 2^-27 and 4096, the leading 33 bits
+of pi/2 multiply the quadrant index exactly. Across at most 2608 quadrants
+the split constant differs from the x87 reduction by less than 6e-18.
+On the reduced interval the omitted series terms are below 2.7e-14 times
+|x| for sine and 1.1e-15 for cosine. The libx87 polynomial errors on
+|r| < 1/4 and |d| <= 1/16 are below 2e-18. Including evaluation rounding,
+the store checks use 1e-13 times |x| plus 2e-17 for sine and 1e-13 for
+cosine. Both interval endpoints must round to the same float. Directed
+rounding or uncertainty uses the full software FSIN and FCOS.
+
+For the matrix, nonzero sine and cosine magnitudes of at least 2^-27
+keep 1-c exact in binary64 and the products in binary32 range. Hardware
+binary32 and binary64 match the 24- and 53-bit nearest-even operations
+with the original intermediate stores. At 64 bits, each binary32 product
+fits exactly in binary64. The remaining stores use interval checks.
+The diagonal error scales with the sum of the operand magnitudes to
+allow cancellation. Ambiguous stores and directed rounding use VxScalar.
+
 Binary32 matrix operations use the existing VxMath SIMD abstraction where it
 is available, including its SIMDe provider. The scalar implementation evaluates
 the same binary32 operations in software. On native SSE2, multiplying two

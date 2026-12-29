@@ -2,6 +2,7 @@
 #include <cmath>
 #include <random>
 #include <memory>
+#include "VxFPUControlWord.h"
 #include "VxMatrix.h"
 #include "VxVector.h"
 #include "VxQuaternion.h"
@@ -797,26 +798,52 @@ TEST_F(VxMatrixUtilityTest, Vx3DMatrixFromRotation) {
     EXPECT_NEAR(rotated_y.x, 0.0f, ACCUMULATION_TOL);
 }
 
-TEST_F(VxMatrixUtilityTest, RotationWithAxisEstimatePreservesNormalization) {
-    const VxVector axes[] = {VxVector(0.0f, 1.0f, 0.0f), VxVector(0.5f, 0.5f, 0.707f)};
-    const float scales[] = {0.999755859375f, 1.000244140625f};
-    const float angles[] = {0.0f, 0.06f, -1.25f};
-    for (int i = 0; i < 2; ++i) {
-        for (float angle : angles) {
-            VxMatrix actual, expected;
-            Vx3DMatrixFromRotationWithAxisEstimate(actual, axes[i], angle, scales[i]);
+TEST_F(VxMatrixUtilityTest, RotationAxisReciprocalLength) {
+    // A quarter turn exposes the normalized X component directly in m[2][1].
+    // Probe every midpoint in both exponent ranges.
+    for (int i = 0; i < 2048; ++i) {
+        const double midpoint = (1.0 + ((i & 1023) + 0.5) / 1024.0) * (i < 1024 ? 1.0 : 2.0);
+        const float x = (float)sqrt(midpoint);
+        VxMatrix rotation;
+        Vx3DMatrixFromRotation(rotation, VxVector(x, 0.0f, 0.0f), PI / 2.0f);
 #if VXMATH_ENABLE_X87_EMULATION
-            VxVector axis = axes[i];
-            axis *= scales[i];
-            vx_x87_matrix_from_rotation(&expected[0][0], &axis.x, angle);
+        const float inverse = (float)(floor(8192.0 / sqrt(midpoint) + 0.5) / 8192.0);
+        EXPECT_EQ(rotation[2][1], x * inverse) << i;
 #else
-            Vx3DMatrixFromRotation(expected, axes[i], angle);
+        EXPECT_EQ(rotation[2][1], 1.0f) << i;
 #endif
-            for (int row = 0; row < 4; ++row)
-                for (int col = 0; col < 4; ++col)
-                    EXPECT_EQ(expected[row][col], actual[row][col]);
-        }
     }
+}
+
+TEST_F(VxMatrixUtilityTest, RotationAxisSquareSumAtEstimateBoundary) {
+    // (zz + xx) + yy gives 0x3f913fff. Either other pairing gives 0x3f914000.
+    const VxVector axis(0.493493646f, 0.347698808f, 0.877687395f);
+    VxMatrix rotation;
+    const XWORD saved = VxGetFPUControlWord();
+    VxSetFPUControlWord(0x037f);
+    Vx3DMatrixFromRotation(rotation, axis, 0.5f);
+    VxSetFPUControlWord(saved);
+#if VXMATH_ENABLE_X87_EMULATION
+    // Original VxMath.dll, SSE enabled, extended precision.
+    const float expected[3][3] = {
+        {0.903867364f, -0.376583636f, 0.203269437f},
+        {0.413622439f, 0.890630662f, -0.189215869f},
+        {-0.109773353f, 0.255090028f, 0.960724771f}
+    };
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j)
+            EXPECT_EQ(rotation[i][j], expected[i][j]);
+#else
+    // Rodrigues' formula with the axis normalized in double precision.
+    const double expected[3][3] = {
+        {0.903854993, -0.376499208, 0.203210479},
+        {0.413520527, 0.890624542, -0.189179014},
+        {-0.109758491, 0.255022101, 0.960685589}
+    };
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j)
+            EXPECT_NEAR(rotation[i][j], expected[i][j], 2.0 * FLT_EPSILON);
+#endif
 }
 
 TEST_F(VxMatrixUtilityTest, Vx3DMatrixFromRotationAndOrigin) {

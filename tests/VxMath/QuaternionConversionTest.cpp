@@ -120,8 +120,9 @@ TEST_P(QuaternionConversionTest, PreservesConversionsAndEquivalentScaleTransform
                      << " unit=" << sample.unit << " restore=" << sample.restore);
         const float *v = sample.input;
         const bool axisRotation = sample.operation == 0 || sample.operation == 7 || sample.operation == 10;
+        const bool originalAxis = VXMATH_ENABLE_X87_EMULATION && axisRotation;
         const bool eulerRotation = sample.operation == 1 || sample.operation == 8;
-        if ((axisRotation && fabs(v[3]) > 1e10f) ||
+        if ((axisRotation && !originalAxis && fabs(v[3]) > 1e10f) ||
             (eulerRotation && (fabs(v[0]) > 1e10f || fabs(v[1]) > 1e10f || fabs(v[2]) > 1e10f))) {
             // Extreme-angle phase captures belong to the platform CRT diagnostics.
             ++rangeDiagnostics;
@@ -182,7 +183,7 @@ TEST_P(QuaternionConversionTest, PreservesConversionsAndEquivalentScaleTransform
         }
         bool mathematicalRotation=false;
         double expectedRotation[3][3];
-        if ((sample.operation==0 || sample.operation==7 || sample.operation==10) &&
+        if (axisRotation && !originalAxis &&
             std::isfinite(v[3]) && std::fabs(v[3])>10000) {
             const double length=std::hypot(std::hypot(static_cast<double>(v[0]),v[1]),v[2]);
             if (std::isfinite(length) && length>0) {
@@ -247,9 +248,8 @@ TEST_P(QuaternionConversionTest, PreservesConversionsAndEquivalentScaleTransform
                 !boundedMatrix && component<4) continue;
             if (sample.operation==10 && boundedMatrix && component>=12 && component<15) continue;
             SCOPED_TRACE(testing::Message() << "component=" << component);
-            // Accurate normalization now shares one path. The native SSE
-            // capture contains RSQRT approximation and float-range failures.
-            const float expected = sample.scalar[component];
+            // The DLL captures differ in the processor feature used to normalize the axis.
+            const float expected = originalAxis ? sample.expected[component] : sample.scalar[component];
             if (std::isnan(expected)) EXPECT_TRUE(std::isnan(actual[component]));
             else if (std::isinf(expected)) EXPECT_EQ(actual[component], expected);
             else {
@@ -274,16 +274,42 @@ TEST(QuaternionConversionNumericsTest, TraceCancellationRetainsUnitTerm) {
     EXPECT_EQ(q.x,0); EXPECT_EQ(q.y,0); EXPECT_EQ(q.z,0);
 }
 
-TEST(QuaternionConversionNumericsTest, FiniteAxisScaleAndQuaternionScaleDoNotChangeRotation) {
+TEST(QuaternionConversionNumericsTest, RotationAxisAndQuaternionScaleRanges) {
     const float scales[] = {std::numeric_limits<float>::denorm_min(),1e-30f,1e-20f,1.0f,1e20f,1e30f,FLT_MAX/4.0f};
+#if !VXMATH_ENABLE_X87_EMULATION
     VxMatrix reference;
     Vx3DMatrixFromRotation(reference,VxVector(1,2,3),.7f);
+#endif
     for (float scale : scales) {
         VxMatrix actual;
         Vx3DMatrixFromRotation(actual,VxVector(scale,2*scale,3*scale),.7f);
+#if VXMATH_ENABLE_X87_EMULATION
+        // SSE rounds the squared length to float before the reciprocal square root.
+        if (scale < 1.0f) {
+            for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) {
+                if (i == j || (i + 1) % 3 == j)
+                    EXPECT_TRUE(std::isnan(actual[i][j]));
+                else
+                    EXPECT_EQ(actual[i][j], HUGE_VALF);
+            }
+        } else if (scale > 1.0f) {
+            for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j)
+                EXPECT_EQ(actual[i][j], i == j ? (float)cos(0.7f) : 0.0f);
+        } else {
+            // Original VxMath.dll, axis (1,2,3), angle 0.7.
+            const float expected[3][3] = {
+                {0.781633019f, -0.482846379f, 0.394657642f},
+                {0.550009489f, 0.832005382f, -0.0713979229f},
+                {-0.293912917f, 0.272887349f, 0.915959299f}
+            };
+            for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j)
+                EXPECT_NEAR(actual[i][j], expected[i][j], 2.0f * FLT_EPSILON);
+        }
+#else
         ExpectRotation(actual);
         for (int i=0; i<3; ++i) for (int j=0; j<3; ++j)
             EXPECT_NEAR(actual[i][j],reference[i][j],8.0*FLT_EPSILON);
+#endif
         VxQuaternion(scale,scale,scale,scale).ToMatrix(actual);
         ExpectRotation(actual);
         const float expected[3][3] = {{0,0,1},{1,0,0},{0,1,0}};
@@ -303,9 +329,15 @@ TEST(QuaternionConversionNumericsTest, MultipleTurnAnglesProduceProperRotations)
         SCOPED_TRACE(angle);
         VxMatrix matrix;
         Vx3DMatrixFromRotation(matrix,VxVector(1,0,0),angle);
+#if VXMATH_ENABLE_X87_EMULATION
+        const double axis = 0.999755859375;
+        EXPECT_NEAR(matrix[0][0], (1-axis*axis)*sample.cosine+axis*axis, 8.0*FLT_EPSILON);
+        EXPECT_NEAR(matrix[2][1], axis*sample.sine, 8.0*FLT_EPSILON);
+#else
         ExpectRotation(matrix);
-        EXPECT_NEAR(matrix[1][1],sample.cosine,8.0*FLT_EPSILON);
         EXPECT_NEAR(matrix[2][1],sample.sine,8.0*FLT_EPSILON);
+#endif
+        EXPECT_NEAR(matrix[1][1],sample.cosine,8.0*FLT_EPSILON);
         Vx3DMatrixFromEulerAngles(matrix,angle,-angle,angle);
         const float angles[3]={angle,-angle,angle};
         double expected[3][3]; EulerRotation(angles,expected);

@@ -611,6 +611,7 @@ inline float VxMatrixOriginCoordinate(float origin, float a, float x, float b, f
     return static_cast<float>(origin - offset);
 }
 
+#if !VXMATH_ENABLE_X87_EMULATION
 inline void Vx3DMatrixFromRotation(VxMatrix &ResultMat, const VxVector &Vector, float Angle) {
     float c, s;
     VxRotationSinCos(Angle, s, c);
@@ -627,18 +628,7 @@ inline void Vx3DMatrixFromRotation(VxMatrix &ResultMat, const VxVector &Vector, 
     ResultMat[2][0] = xzt-ys; ResultMat[2][1] = yzt+xs; ResultMat[2][2] = (1.0f-zz)*c+zz; ResultMat[2][3] = 0.0f;
     ResultMat[3][0] = 0.0f;    ResultMat[3][1] = 0.0f;    ResultMat[3][2] = 0.0f;    ResultMat[3][3] = 1.0f;
 }
-
-inline void Vx3DMatrixFromRotationWithAxisEstimate(VxMatrix &ResultMat, const VxVector &Axis,
-                                                   float Angle, float InverseLength) {
-#if VXMATH_ENABLE_X87_EMULATION
-    VxVector normalized = Axis;
-    normalized *= InverseLength;
-    vx_x87_matrix_from_rotation(&ResultMat[0][0], &normalized.x, Angle);
-#else
-    (void) InverseLength;
-    Vx3DMatrixFromRotation(ResultMat, Axis, Angle);
 #endif
-}
 
 inline void Vx3DMatrixFromRotationAndOrigin(VxMatrix &ResultMat, const VxVector &Vector, const VxVector &Origin, float Angle) {
     VxMatrix rotation;

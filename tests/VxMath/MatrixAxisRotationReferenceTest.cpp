@@ -28,8 +28,28 @@ static void MARTrig(float angle, double &s, double &c) {
 }
 
 static bool MARLinear(const VxMatrix &m, const VxVector &axis, float angle) {
+#if VXMATH_ENABLE_X87_EMULATION
+    // An independent midpoint calculation from the rounded SSE length.
+    const float xx = axis.x*axis.x, yy = axis.y*axis.y, zz = axis.z*axis.z;
+    const float square = (zz + xx) + yy;
+    float inverse;
+    if (square < FLT_MIN) {
+        inverse = HUGE_VALF;
+    } else if (square > FLT_MAX) {
+        inverse = 0;
+    } else {
+        int exponent;
+        const double fraction = frexp(square, &exponent);
+        const double midpoint = (floor(fraction*2048.0) + 0.5) / 1024.0;
+        const int power = (exponent & 1) ? exponent-1 : exponent-2;
+        const double x = (exponent & 1) ? midpoint : 2.0*midpoint;
+        inverse = (float)ldexp(floor(8192.0 / sqrt(x) + 0.5), -13 - power/2);
+    }
+    const double n[] = {axis.x*inverse, axis.y*inverse, axis.z*inverse};
+#else
     const double length = std::hypot(std::hypot(double(axis.x), double(axis.y)), double(axis.z));
     const double n[] = {axis.x/length, axis.y/length, axis.z/length};
+#endif
     double s, c; MARTrig(angle, s, c);
     // Transform each basis vector by its axis projection and perpendicular
     // plane rotation. Positive angle has the original opposite Euler sign.
@@ -40,7 +60,17 @@ static bool MARLinear(const VxMatrix &m, const VxVector &axis, float angle) {
         for (int j = 0; j < 3; ++j) {
             const double parallel = n[basis]*n[j];
             const double expected = parallel + c*(v[j]-parallel) + s*cross[j];
-            ok = ok && std::isfinite(m[basis][j]) && std::fabs(m[basis][j]-expected) <= 7e-7;
+#if VXMATH_ENABLE_X87_EMULATION
+            if (!std::isfinite(n[0]) || !std::isfinite(n[1]) || !std::isfinite(n[2])) {
+                const int k = (basis + 1) % 3;
+                const int l = (basis + 2) % 3;
+                const double diagonal = (1.0 - parallel) * c + parallel;
+                const double off = parallel * (1.0 - c) + (j == k ? -s*n[l] : s*n[k]);
+                const double value = basis == j ? diagonal : off;
+                ok = ok && (std::isnan(value) ? std::isnan(m[basis][j]) : m[basis][j] == value);
+            } else
+#endif
+                ok = ok && std::isfinite(m[basis][j]) && std::fabs(m[basis][j]-expected) <= 7e-7;
         }
     }
     return ok;
@@ -128,7 +158,8 @@ static MARResult MARTiny(MARFromFn fn) {
     MARResult r;
     for (float angle : {-1e-9f,1e-9f}) {
         VxMatrix m; fn(m,VxVector(0,0,1),angle); ++r.calls;
-        r.errors += m[0][1] != -angle || m[1][0] != angle || !MARAffine(m);
+        const float sine = angle * (VXMATH_ENABLE_X87_EMULATION ? 0.999755859375f : 1.0f);
+        r.errors += m[0][1] != -sine || m[1][0] != sine || !MARAffine(m);
     }
     return r;
 }
@@ -155,7 +186,7 @@ static MARResult MAROverflow(MARPivotFn fn) {
         // Y overflows first. Z must observe that stored infinity, with the
         // rotation sign deciding its sign; finite-tail compensation must not
         // turn the subsequent well-defined infinite result into NaN.
-        r.errors += !MARAffine(m) || m[3][0] != 0 || !std::isinf(m[3][1]) ||
+        r.errors += !MARAffine(m) || !MARCoordinate(m[3][0], double(sign*FLT_MAX)*(1.0-m[0][0])) || !std::isinf(m[3][1]) ||
             !std::isinf(m[3][2]) || (m[3][1] < 0) != (sign < 0) || (m[3][2] < 0) != (sign*direction < 0);
     }
     return r;

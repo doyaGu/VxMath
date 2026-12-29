@@ -587,7 +587,7 @@ TEST_F(SIMDVectorTest, Rotate_90DegreesAroundZ) {
     // The original axis-angle builder (covered by DLL fixtures in
     // QuaternionConversionTest) rotates the X axis to -Y here.
     EXPECT_NEAR(result.x, 0.0f, SIMD_SCALAR_TOL);
-    EXPECT_NEAR(result.y, -1.0f, SIMD_SCALAR_TOL);
+    EXPECT_EQ(result.y, VXMATH_ENABLE_X87_EMULATION ? -0.999755859375f : -1.0f);
     EXPECT_NEAR(result.z, 0.0f, SIMD_SCALAR_TOL);
 }
 

@@ -8,9 +8,32 @@ static bool IsLargeFloatPhase(double angle) {
     return fabs(angle) > 1000000 && fabs(angle) <= FLT_MAX && double(static_cast<float>(angle)) == angle;
 }
 
-static void ExpectPrincipalRotation(const VxMatrix &matrix, int axis, double sine, double cosine) {
+static void AxisCoefficients(const TrigonometricReference::Sample &sample, double &sine, double &cosine,
+                             double &diagonal) {
+#if VXMATH_ENABLE_X87_EMULATION
+    // Correct the high-precision reference phase for the x87 reduction constant.
+    // FSIN and FCOS leave their input unchanged at and above 2^63.
+    if (fabs(sample.angle) >= 9223372036854775808.0) {
+        sine = cosine = sample.angle;
+    } else {
+        const double delta = sample.angle * 1.2874146789751208e-21; // pi / pi66 - 1
+        sine = (float)(sample.sine * cos(delta) + sample.cosine * sin(delta));
+        cosine = (float)(sample.cosine * cos(delta) - sample.sine * sin(delta));
+    }
+    const double scale = 0.999755859375;
+    sine = (float)(sine * scale);
+    diagonal = (float)((1.0 - scale * scale) * cosine + scale * scale);
+#else
+    sine = sample.sine;
+    cosine = sample.cosine;
+    diagonal = 1.0;
+#endif
+}
+
+static void ExpectPrincipalRotation(const VxMatrix &matrix, int axis, double sine, double cosine, double diagonal = 1.0) {
     double expected[4][4] = {};
-    expected[axis][axis] = expected[3][3] = 1;
+    expected[axis][axis] = diagonal;
+    expected[3][3] = 1;
     const int j = (axis+1)%3, k = (axis+2)%3;
     expected[j][j] = expected[k][k] = cosine;
     expected[j][k] = -sine;
@@ -29,7 +52,9 @@ TEST(QuaternionPhaseReferenceTest, MatrixAxisRotationRetainsLargeAnglePhase) {
             VxVector direction(0,0,0); direction[axis] = 1;
             VxMatrix matrix;
             Vx3DMatrixFromRotation(matrix,direction,static_cast<float>(sample.angle));
-            ExpectPrincipalRotation(matrix,axis,sample.sine,sample.cosine);
+            double sine, cosine, diagonal;
+            AxisCoefficients(sample, sine, cosine, diagonal);
+            ExpectPrincipalRotation(matrix, axis, sine, cosine, diagonal);
         }
         ++phases;
     }
@@ -46,11 +71,22 @@ TEST(QuaternionPhaseReferenceTest, AxisConstructorAndFromRotationMatchIndependen
             VxVector direction(0,0,0); direction[axis] = 1;
             VxQuaternion constructed(direction,static_cast<float>(sample.angle)), assigned;
             assigned.FromRotation(direction,static_cast<float>(sample.angle));
+            double sine, cosine, diagonal;
+            AxisCoefficients(sample, sine, cosine, diagonal);
+#if VXMATH_ENABLE_X87_EMULATION
+            // The estimated axis changes the trace. Recover the angle from
+            // the ratio of the axial and real quaternion components.
+            const double trace = diagonal + 2.0 * cosine;
+            const double angle = trace >= 0.0 ? 2.0 * atan2(2.0 * sine, 1.0 + trace)
+                                              : 2.0 * atan2(1.0 + diagonal - 2.0 * cosine, 2.0 * sine);
+            sine = sin(angle);
+            cosine = cos(angle);
+#endif
             VxMatrix matrix;
             constructed.ToMatrix(matrix);
-            ExpectPrincipalRotation(matrix,axis,sample.sine,sample.cosine);
+            ExpectPrincipalRotation(matrix, axis, sine, cosine);
             assigned.ToMatrix(matrix);
-            ExpectPrincipalRotation(matrix,axis,sample.sine,sample.cosine);
+            ExpectPrincipalRotation(matrix, axis, sine, cosine);
         }
     }
 }
@@ -82,13 +118,23 @@ TEST(QuaternionPhaseReferenceTest, PivotRotationKeepsItsOriginAtLargeAngles) {
         if (!IsLargeFloatPhase(sample.angle)) continue;
         VxMatrix matrix;
         Vx3DMatrixFromRotationAndOrigin(matrix,VxVector(0,0,1),origin,static_cast<float>(sample.angle));
-        EXPECT_NEAR(sample.cosine,matrix[0][0],.000002);
-        EXPECT_NEAR(-sample.sine,matrix[0][1],.000002);
-        EXPECT_NEAR(sample.sine,matrix[1][0],.000002);
+        double sine, cosine, diagonal;
+        AxisCoefficients(sample, sine, cosine, diagonal);
+        EXPECT_NEAR(cosine, matrix[0][0], .000002);
+        EXPECT_NEAR(-sine, matrix[0][1], .000002);
+        EXPECT_NEAR(sine, matrix[1][0], .000002);
+        EXPECT_NEAR(diagonal, matrix[2][2], .000002);
         for (int column = 0; column < 3; ++column) {
             const double transformed = double(origin.x)*matrix[0][column] + double(origin.y)*matrix[1][column]
                 + double(origin.z)*matrix[2][column] + matrix[3][column];
-            EXPECT_NEAR(origin[column],transformed,.000002);
+            if (fabs(cosine) > 1.0) {
+                // The unreduced angle can overflow a stored translation.
+                const double offset = column == 0 ? 2*cosine - 3*sine :
+                                      column == 1 ? -2*sine - 3*cosine : 5*diagonal;
+                EXPECT_EQ((float)(origin[column] - offset), matrix[3][column]);
+            } else {
+                EXPECT_NEAR(origin[column], transformed, .000002);
+            }
         }
     }
 }
