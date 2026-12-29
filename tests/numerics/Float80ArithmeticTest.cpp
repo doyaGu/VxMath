@@ -16,6 +16,86 @@ struct RestoreControl {
     }
 };
 
+TEST(Float80Arithmetic, RotationDiagonalCancellationAtEveryPrecisionAndRounding) {
+    RestoreControl restore;
+    // Original Win32 VxMath, SSE normalization. The two terms in m00 nearly
+    // cancel. Even the 53-bit and 64-bit results differ after the float store.
+    const XWORD precision[] = {0x007f, 0x027f, 0x037f};
+    const uint32_t expected[4][3] = {
+        {0xb1000000, 0x2fd5eb32, 0x2fd5eb31},
+        {0x80000000, 0x2fd5eb31, 0x2fd5eb31},
+        {0x31800000, 0x31180f76, 0x31180f76},
+        {0x31800000, 0x31180f75, 0x31180f75}
+    };
+    for (int mode = 0; mode < 4; ++mode) {
+        for (int i = 0; i < 3; ++i) {
+            const XWORD word = (XWORD)(precision[i] | (mode << 10));
+            VxSetFPUControlWord(word);
+            VxMatrix matrix;
+            Vx3DMatrixFromRotation(matrix, VxVector(0.1462f, 1.0f, 0.0f), 1.592178702f);
+            uint32_t bits;
+            memcpy(&bits, &matrix[0][0], sizeof(bits));
+            EXPECT_EQ(expected[mode][i], bits) << word;
+            EXPECT_EQ(word, VxGetFPUControlWord());
+        }
+    }
+}
+
+TEST(Float80Arithmetic, RotationStoresAtAngleReductionBoundaries) {
+    RestoreControl restore;
+    // Original Win32 VxMath, SSE normalization. Each pair gives the 24-bit
+    // result followed by the common 53/64-bit result.
+    const XWORD precision[] = {0x007f, 0x027f, 0x037f};
+    const VxVector axis(0.000244140625f, 1.0f, -2.0f);
+    const struct {
+        float angle;
+        uint32_t m12[2], m21[2];
+    } cases[] = {
+        {-4096.0f, {0xbda0a74f, 0xbda0a74f}, {0xbda0633d, 0xbda0633e}},
+        {1.57079637f, {0xbecccab0, 0xbecccab0}, {0xbeccae12, 0xbeccae12}},
+        {4096.0f, {0xbda0633d, 0xbda0633e}, {0xbda0a74f, 0xbda0a74f}},
+        {4097.0f, {0xbcd5fd71, 0xbcd5fd71}, {0xbcd55ac9, 0xbcd55ac8}},
+        {0.000244140625f, {0xb2e4f000, 0xb2e4f000}, {0x32e4f000, 0x32e4f000}}
+    };
+    for (int i = 0; i < 3; ++i) {
+        VxSetFPUControlWord(precision[i]);
+        for (unsigned j = 0; j < sizeof(cases) / sizeof(cases[0]); ++j) {
+            VxMatrix matrix;
+            Vx3DMatrixFromRotation(matrix, axis, cases[j].angle);
+            uint32_t m12, m21;
+            memcpy(&m12, &matrix[1][2], sizeof(m12));
+            memcpy(&m21, &matrix[2][1], sizeof(m21));
+            EXPECT_EQ(cases[j].m12[i != 0], m12) << precision[i] << ',' << j;
+            EXPECT_EQ(cases[j].m21[i != 0], m21) << precision[i] << ',' << j;
+        }
+    }
+}
+
+TEST(Float80Arithmetic, RotationCosineNearFloatMidpoint) {
+    RestoreControl restore;
+    // Original Win32 VxMath. A one-ulp change in cos(angle) changes m11
+    // at all three precisions, while m21 only distinguishes register precision.
+    const XWORD precision[] = {0x007f, 0x027f, 0x037f};
+    const VxVector axis(4.22052908f, 0.09682887f, 0.54278433f);
+    for (int i = 0; i < 3; ++i) {
+        VxSetFPUControlWord(precision[i]);
+        VxMatrix matrix;
+        Vx3DMatrixFromRotation(matrix, axis, 0.1983552724f);
+        const uint32_t expected[3][3] = {
+            {0x3f7fea43, 0xbcca3883, 0x3be41dfe},
+            {0x3cd17769, 0x3f7afba3, 0xbe480399},
+            {0xbb034d61, i == 0 ? 0x3e48216bu : 0x3e48216au, 0x3f7b0fde}
+        };
+        for (int r = 0; r < 3; ++r) {
+            for (int c = 0; c < 3; ++c) {
+                uint32_t bits;
+                memcpy(&bits, &matrix[r][c], sizeof(bits));
+                EXPECT_EQ(expected[r][c], bits) << precision[i] << ',' << r << ',' << c;
+            }
+        }
+    }
+}
+
 TEST(Float80Arithmetic, EulerRetainsThirdCosineInRegister) {
     RestoreControl restore;
     const XWORD precision[] = {0x007f, 0x027f, 0x037f};
