@@ -6,6 +6,10 @@
 #define VX_OBB_OBB_NATIVE_PROBE
 #include "../VxMath/ObbIntersectionReferenceTest.cpp"
 #undef VX_OBB_OBB_NATIVE_PROBE
+#if (X87_CERT_SSE2 && !defined(__wasm__)) || X87_CERT_NEON
+#include "../VxMath/SharedLibraryFloatingControl.h"
+#endif
+#include <fenv.h>
 #include <float.h>
 #include <string.h>
 
@@ -331,4 +335,204 @@ TEST(Float80Arithmetic, TranscendentalOperationsShareTheSameState) {
     EXPECT_EQ(2, VxFloat80StoreDouble(context, VxFloat80RoundInteger(context, VxFloat80Load(context, 2.5))));
     EXPECT_EQ(.6931471805599453, VxFloat80StoreDouble(context, VxFloat80NaturalLogarithmOfTwo(context)));
     EXPECT_EQ(1.4426950408889634, VxFloat80StoreDouble(context, VxFloat80Logarithm2OfE(context)));
+}
+
+static uint32_t FloatBits(float value) {
+    uint32_t bits;
+    memcpy(&bits, &value, sizeof(bits));
+    return bits;
+}
+
+TEST(Float80Arithmetic, ThreeComponentTransformsIgnoreSignalingNaNsOutsideXYZ) {
+    const uint32_t signaling = 0x7f800001u;
+    VxMatrix matrix = VxMatrix::Identity();
+    for (int i = 0; i < 4; ++i)
+        memcpy(&matrix[i][3], &signaling, sizeof(signaling));
+    VxVector point(1, 2, 3), direction = point;
+#ifdef FE_INVALID
+    fenv_t saved;
+    ASSERT_EQ(0, feholdexcept(&saved));
+#endif
+    Vx3DMultiplyMatrixVector(&point, matrix, &point);
+    memcpy(&matrix[3][0], &signaling, sizeof(signaling));
+    Vx3DRotateVector(&direction, matrix, &direction);
+#ifdef FE_INVALID
+    const int invalid = fetestexcept(FE_INVALID);
+    EXPECT_EQ(0, fesetenv(&saved));
+    EXPECT_EQ(0, invalid);
+#endif
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_EQ(float(i + 1), point[i]);
+        EXPECT_EQ(float(i + 1), direction[i]);
+    }
+}
+
+static void CheckPointTransformRounding() {
+    // A quarter and three quarters of an ulp distinguish nearest from all
+    // three directed modes. Check the original add order in the fourth row.
+    VxMatrix matrix = VxMatrix::Identity();
+    matrix[3].Set(3.0f / 33554432.0f, 1.0f / 33554432.0f, 0);
+    VxVector point(1, 1, 0);
+    Vx3DMultiplyMatrixVector(&point, matrix, &point);
+    EXPECT_EQ(0x3f800001u, FloatBits(point.x));
+    EXPECT_EQ(0x3f800000u, FloatBits(point.y));
+    VxMatrix right = VxMatrix::Identity(), result;
+    right[3].Set(1, 1, 0, 1);
+    Vx3DMultiplyMatrix(result, matrix, right);
+    EXPECT_EQ(0x3f800001u, FloatBits(result[3][0]));
+    EXPECT_EQ(0x3f800000u, FloatBits(result[3][1]));
+}
+
+static void CheckPointTransformComponents() {
+    const uint32_t bits[] = {0x80000001u, 0x71800000u}; // -2^-149 and 2^100
+    float values[2];
+    memcpy(values, bits, sizeof(values));
+    for (int column = 0; column < 3; ++column) {
+        for (int row = 0; row < 3; ++row) {
+            VxMatrix matrix;
+            matrix.Clear();
+            VxVector point(0, 0, 0);
+            // Only one operand is tiny. Check both positions independently.
+            for (int i = 0; i < 2; ++i) {
+                matrix[row][column] = values[i];
+                point[row] = values[1 - i];
+                VxVector direction;
+                Vx3DRotateVector(&direction, matrix, &point);
+                EXPECT_EQ(0xa7000000u, FloatBits(direction[column]));
+                VxVector result = point;
+                Vx3DMultiplyMatrixVector(&result, matrix, &result);
+                EXPECT_EQ(0xa7000000u, FloatBits(result[column]));
+            }
+        }
+        VxMatrix matrix = VxMatrix::Identity();
+        matrix[3][column] = values[0];
+        VxVector origin(0, 0, 0);
+        Vx3DMultiplyMatrixVector(&origin, matrix, &origin);
+        EXPECT_EQ(bits[0], FloatBits(origin[column]));
+    }
+
+    // A normal input and coefficient can still produce a subnormal product.
+    const uint32_t factors[] = {0x20000000u, 0x1e000000u}; // 2^-63 and 2^-67
+    memcpy(values, factors, sizeof(values));
+    VxMatrix matrix = VxMatrix::Identity();
+    matrix[0][0] = values[0];
+    VxVector point(values[1], 0, 0);
+    Vx3DMultiplyMatrixVector(&point, matrix, &point);
+    EXPECT_EQ(0x00080000u, FloatBits(point.x));
+
+    // Both products are normal. Their difference is 2^-128, which must
+    // survive the next addition and the final store.
+    const uint32_t adjacent[] = {0x0b000001u, 0x0b000000u}; // 2^-105 + 2^-128, 2^-105
+    memcpy(values, adjacent, sizeof(values));
+    matrix[0][0] = values[0];
+    matrix[1][0] = -values[1];
+    point.Set(1, 1, 0);
+    Vx3DMultiplyMatrixVector(&point, matrix, &point);
+    EXPECT_EQ(0x00200000u, FloatBits(point.x));
+}
+
+static void CheckGradualUnderflow() {
+    // 2^-140, 2^-100, 2^100, 2^-30. Compare encodings because DAZ also affects comparisons.
+    const uint32_t bits[] = {0x00000200u, 0x0d800000u, 0x71800000u, 0x30800000u};
+    float f[4];
+    memcpy(f, bits, sizeof(f));
+    const VxVector a(0, f[0], 0), b(0, 0, f[2]);
+    EXPECT_EQ(0x2b800000u, FloatBits(Vx3DCrossProduct(a, b).x));
+    EXPECT_EQ(0x00080000u, FloatBits(Vx3DNormalizeVector(VxVector(1, f[1], 0), f[3]).y));
+
+    // The square is subnormal even though both the vector and its length are normal.
+    const VxVector smallAxis(f[1] / f[3], 0, 0);
+    EXPECT_EQ(0x1c800000u, FloatBits(Vx3DVectorLength(smallAxis)));
+
+    VxMatrix m = VxMatrix::Identity(), result = VxMatrix::Identity();
+    m[0][0] = 1.0f / 1099511627776.0f; // 2^-40
+    m[3][0] = f[0];
+    Vx3DInverseMatrix(result, m);
+    EXPECT_EQ(0x8d800000u, FloatBits(result[3][0]));
+    // Normal inputs, but the inverse translation is -2^-130.
+    m[0][0] = 1073741824.0f;
+    m[3][0] = f[1];
+    Vx3DInverseMatrix(result, m);
+    EXPECT_EQ(0x80080000u, FloatBits(result[3][0]));
+    m[3][0] = f[0];
+
+    m[0][0] = f[2];
+    m[1][1] = f[3];
+    VxVector p(f[0], -f[1], 0);
+    Vx3DRotateVector(&p, m, &p);
+    EXPECT_EQ(0x2b800000u, FloatBits(p.x));
+    EXPECT_EQ(0x80080000u, FloatBits(p.y));
+    const VxVector origin(0, 0, 0);
+    Vx3DMultiplyMatrixVector(&p, m, &origin);
+    EXPECT_EQ(bits[0], FloatBits(p.x));
+    VxMatrix n = VxMatrix::Identity();
+    n[0][0] = f[0];
+    n[1][1] = f[1];
+    Vx3DMultiplyMatrix(result, m, n);
+    EXPECT_EQ(0x2b800000u, FloatBits(result[0][0]));
+    EXPECT_EQ(0x00080000u, FloatBits(result[1][1]));
+
+    VxOBB left;
+    left.m_Center = left.m_Extents = origin;
+    left.m_Axis[0].Set(1, 0, 0);
+    left.m_Axis[1].Set(0, 1, 0);
+    left.m_Axis[2].Set(0, 0, 1);
+    VxOBB right = left;
+    right.m_Center.x = f[0];
+    EXPECT_FALSE(VxOBBOverlap(left, right));
+    left.m_Extents.x = f[0];
+    EXPECT_TRUE(VxOBBOverlap(left, right));
+
+    // A tiny extent must not hide a clear separation on another axis.
+    right.m_Center.y = 1.0f;
+    EXPECT_FALSE(VxOBBOverlap(left, right));
+    left.m_Extents.y = 2.0f;
+    EXPECT_TRUE(VxOBBOverlap(left, right));
+}
+
+static void CheckUnderflowAtEveryPrecision() {
+    const XWORD precision[] = {0x007f, 0x027f, 0x037f};
+    for (int mode = 0; mode < 4; ++mode) {
+        for (int i = 0; i < 3; ++i) {
+            const XWORD word = (XWORD)(precision[i] | (mode << 10));
+            SCOPED_TRACE(word);
+            VxSetFPUControlWord(word);
+            CheckGradualUnderflow();
+            EXPECT_EQ(word, VxGetFPUControlWord() & 0x0f7f);
+        }
+    }
+}
+
+TEST(Float80Arithmetic, GradualUnderflowPreservesHostControl) {
+    RestoreControl restore;
+#if (X87_CERT_SSE2 && !defined(__wasm__)) || X87_CERT_NEON
+#if X87_CERT_NEON
+    const uint64_t mask = SharedLibraryFlushToZero;
+    const uint64_t modes[] = {0, mask};
+    const uint64_t status = 0; // FPSR is separate from FPCR.
+#else
+    const uint64_t mask = SharedLibraryFlushToZero | 0x40u;
+    const uint64_t modes[] = {0, 0x40u, SharedLibraryFlushToZero, mask};
+    const uint64_t status = 0x3fu; // MXCSR sticky exception flags.
+#endif
+    const uint64_t saved = SharedLibraryGetFloatingControl();
+    const uint64_t step = SharedLibraryRoundingMask / 3;
+    for (unsigned i = 0; i < sizeof(modes) / sizeof(modes[0]); ++i) {
+        for (unsigned r = 0; r < 4; ++r) {
+            const uint64_t control = (saved & ~(mask | SharedLibraryRoundingMask)) | modes[i] | (r * step);
+            SharedLibrarySetFloatingControl(control);
+            SCOPED_TRACE(control);
+            EXPECT_EQ(control & ~status, SharedLibraryGetFloatingControl() & ~status);
+            CheckUnderflowAtEveryPrecision();
+            CheckPointTransformComponents();
+            CheckPointTransformRounding();
+            EXPECT_EQ(control & ~status, SharedLibraryGetFloatingControl() & ~status);
+        }
+    }
+    SharedLibrarySetFloatingControl(saved);
+#else
+    CheckUnderflowAtEveryPrecision();
+    CheckPointTransformComponents();
+    CheckPointTransformRounding();
+#endif
 }
