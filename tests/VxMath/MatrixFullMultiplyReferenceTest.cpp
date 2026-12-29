@@ -92,17 +92,29 @@ static M4Result M4BasisWeights(M4Fn fn) {
 }
 static M4Result M4Projective(M4Fn fn) {
     VxMatrix p, view, out; p.Clear(); view.SetIdentity();
-    p[0][0] = 2; p[1][1] = 3; p[2][2] = 2; p[2][3] = 1; p[3][2] = -2;
-    view[3][0] = 5; view[3][1] = -7; view[3][2] = 11;
-    const float coordinates[][4] = {{0,0,0,1},{1,2,3,1},{-3,4,2,1},{1,2,3,0}};
+    p[0][0] = 2;
+    p[1][1] = 3;
+    p[2][2] = 2;
+    p[2][3] = 1;
+    p[3][2] = -2;
+    view[3][0] = 5;
+    view[3][1] = -7;
+    view[3][2] = 11;
+    const float coordinates[][4] = {{0, 0, 0, 1}, {1, 2, 3, 1}, {-3, 4, 2, 1}, {1, 2, 3, 0}};
     M4Result result;
     for (int mode = 0; mode < 3; ++mode) {
         const bool inputs = M4Execute(out, fn, p, view, mode);
-        for (const auto &point : coordinates) {
-            double q[4] = {point[0],point[1],point[2],point[3]}, mid[4], expected[4], actual[4];
-            M4Point(view, q, mid); M4Point(p, mid, expected); M4Point(out, q, actual);
-            bool ok = inputs; for (int c = 0; c < 4; ++c) ok = ok && expected[c] == actual[c];
-            ++result.samples; result.errors += !ok;
+        for (int i = 0; i < 4; ++i) {
+            const float *point = coordinates[i];
+            double q[4] = {point[0], point[1], point[2], point[3]}, mid[4], expected[4], actual[4];
+            M4Point(view, q, mid);
+            M4Point(p, mid, expected);
+            M4Point(out, q, actual);
+            bool ok = inputs;
+            for (int c = 0; c < 4; ++c)
+                ok = ok && expected[c] == actual[c];
+            ++result.samples;
+            result.errors += !ok;
         }
     }
     return result;

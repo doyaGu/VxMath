@@ -298,10 +298,11 @@ inline void Vx3DMultiplyMatrix4(VxMatrix &ResultMat, const VxMatrix &MatA, const
 #else
     VxMatrix temp;
     for (int i = 0; i < 4; i++) {
-        const float bi0=MatB[i][0], bi1=MatB[i][1], bi2=MatB[i][2], bi3=MatB[i][3];
-        for (int j = 0; j < 4; j++)
+        const float bi0 = MatB[i][0], bi1 = MatB[i][1], bi2 = MatB[i][2], bi3 = MatB[i][3];
+        for (int j = 0; j < 4; j++) {
             // The original adds pairs, each step a float.
-            temp[i][j] = (MatA[0][j]*bi0 + MatA[1][j]*bi1) + (MatA[2][j]*bi2 + MatA[3][j]*bi3);
+            temp[i][j] = (MatA[0][j] * bi0 + MatA[1][j] * bi1) + (MatA[2][j] * bi2 + MatA[3][j] * bi3);
+        }
     }
     ResultMat = temp;
 #endif
