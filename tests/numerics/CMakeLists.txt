@@ -63,6 +63,12 @@ foreach(variant "" Scalar)
     vx_enable_float80_ipo(Float80${variant}Benchmark)
 endforeach()
 
+foreach (variant "" Native)
+    add_executable(Scalar${variant}Benchmark ScalarBenchmark.cpp)
+    target_link_libraries(Scalar${variant}Benchmark PRIVATE VxMathNumerics${variant})
+    vx_enable_float80_ipo(Scalar${variant}Benchmark)
+endforeach ()
+
 foreach (variant "" Scalar Native NativeScalar)
     add_executable(ScalarArithmetic${variant}Test ScalarArithmeticTest.cpp ScalarPackedConsumerTest.cpp)
     target_link_libraries(ScalarArithmetic${variant}Test PRIVATE VxMathNumerics${variant} gtest_main)
