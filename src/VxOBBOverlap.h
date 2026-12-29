@@ -4,6 +4,7 @@
 #include <math.h>
 
 #include <libx87/cert.h>
+#include <libx87/x87.h>
 
 #include "VxOBB.h"
 #include "VxFloat80.h"
@@ -51,14 +52,11 @@ static VxOBBSum VxOBBProductSum64(const float *pairs, int count, bool paired = f
     const VxOBBSum sum = {value, 8 * X87_CERT_U53_GUARD * size};
     return sum;
 }
-static bool VxOBBIsExtendedNearest(const VxFloatContext &context) {
-    return context.Precision == VXFLOAT_PRECISION_64 && context.Rounding == VXFLOAT_ROUND_NEAREST;
-}
 
-static float VxOBBDot3(VxFloatContext &context, const VxVector &a, const VxVector &b, int first, int second,
-                       int third) {
+static float VxOBBDot3(VxFloatContext &context, bool certified, const VxVector &a, const VxVector &b,
+                       int first, int second, int third) {
     const float pairs[] = {a[first], b[first], a[second], b[second], a[third], b[third]};
-    if (VxOBBIsExtendedNearest(context)) {
+    if (certified) {
         const VxOBBSum sum = VxOBBProductSum64(pairs, 3);
         float stored;
         if (x87_cert_to_float(sum.Value, sum.Bound, &stored))
@@ -67,9 +65,9 @@ static float VxOBBDot3(VxFloatContext &context, const VxVector &a, const VxVecto
     return VxFloat80StoreFloat(context, VxOBBProductSum(context, pairs, 3));
 }
 
-static bool VxOBBRadiusContains(VxFloatContext &context, const float *radiusPairs, const float *projectionPairs,
-                                int projectionTerms, bool paired = false) {
-    if (VxOBBIsExtendedNearest(context)) {
+static bool VxOBBRadiusContains(VxFloatContext &context, bool certified, const float *radiusPairs,
+                                const float *projectionPairs, int projectionTerms, bool paired = false) {
+    if (certified) {
         const VxOBBSum radius = VxOBBProductSum64(radiusPairs, 4, paired);
         const VxOBBSum projection = VxOBBProductSum64(projectionPairs, projectionTerms);
         const double excess = radius.Value - fabs(projection.Value);
@@ -119,7 +117,9 @@ static inline bool VxOBBSeparated(__m128 &uncertain, __m128 margin, __m128 radiu
 // extents, D that of the center's distances and axis components up to 1.1, the two ways differ by at most
 //   26 u in a stored rotation, 8 u D in a stored translation,
 //   67 u S in a radius and 155 u D in a projection, their subtraction included.
-// 3e-5 is 251 u; 1e-30 covers what underflows.
+// 3e-5 is 251 u. A flushed axis component contributes less than u times the
+// extent or distance it multiplies. The 1e-30 margin covers flushed lengths
+// and partial sums, each smaller than 2^-126.
 static bool VxOBBOverlapEstimate(const VxOBB &a, const VxOBB &b, XBOOL &overlap) {
 #if defined(VX_SIMD_SSE)
     __m128 ax = _mm_loadu_ps(&a.m_Axis[0].x), ay = _mm_loadu_ps(&a.m_Axis[1].x);
@@ -193,22 +193,27 @@ static XBOOL VxOBBOverlap(const VxOBB &a, const VxOBB &b) {
     XBOOL overlap;
     if (VxOBBOverlapEstimate(a, b, overlap))
         return overlap;
+    const bool hardware = x87_cert_round_nearest();
     VxFloatContext context;
     VxFloatInitContext(context, VxGetFPUControlWord());
     // Original queries use orthonormal SAT identities for saved box axes,
     // including slightly skewed frames. Preserve each float storage boundary
     // and the summation order at contact and overflow boundaries.
-    const VxVector delta(b.m_Center.x - a.m_Center.x, b.m_Center.y - a.m_Center.y, b.m_Center.z - a.m_Center.z);
+    const bool certified = hardware && context.Precision == VXFLOAT_PRECISION_64 &&
+                           context.Rounding == VXFLOAT_ROUND_NEAREST;
+    VxVector delta;
+    for (int i = 0; i < 3; ++i)
+        delta[i] = hardware ? b.m_Center[i] - a.m_Center[i] : x87_add_float(b.m_Center[i], -a.m_Center[i]);
     float rotation[3][3], absolute[3][3], translation[3];
     for (int i = 0; i < 3; ++i) {
-        translation[i] =
-            i == 0 ? VxOBBDot3(context, delta, a.m_Axis[i], 1, 0, 2) : VxOBBDot3(context, delta, a.m_Axis[i], 2, 1, 0);
+        translation[i] = i == 0 ? VxOBBDot3(context, certified, delta, a.m_Axis[i], 1, 0, 2)
+                                : VxOBBDot3(context, certified, delta, a.m_Axis[i], 2, 1, 0);
         for (int j = 0; j < 3; ++j) {
             if (j == 0)
-                rotation[i][j] = i == 0 ? VxOBBDot3(context, a.m_Axis[i], b.m_Axis[j], 2, 0, 1)
-                                        : VxOBBDot3(context, a.m_Axis[i], b.m_Axis[j], 1, 2, 0);
+                rotation[i][j] = i == 0 ? VxOBBDot3(context, certified, a.m_Axis[i], b.m_Axis[j], 2, 0, 1)
+                                        : VxOBBDot3(context, certified, a.m_Axis[i], b.m_Axis[j], 1, 2, 0);
             else
-                rotation[i][j] = VxOBBDot3(context, a.m_Axis[i], b.m_Axis[j], 2, 1, 0);
+                rotation[i][j] = VxOBBDot3(context, certified, a.m_Axis[i], b.m_Axis[j], 2, 1, 0);
             absolute[i][j] = fabsf(rotation[i][j]);
         }
         const int first = i == 2 ? 2 : 0;
@@ -217,7 +222,7 @@ static XBOOL VxOBBOverlap(const VxOBB &a, const VxOBB &b) {
         const float radius[] = {absolute[i][first], b.m_Extents[first], absolute[i][second], b.m_Extents[second],
                                 absolute[i][third], b.m_Extents[third], a.m_Extents[i],      1};
         const float projection[] = {translation[i], 1};
-        if (!VxOBBRadiusContains(context, radius, projection, 1))
+        if (!VxOBBRadiusContains(context, certified, radius, projection, 1))
             return FALSE;
     }
     for (int j = 0; j < 3; ++j) {
@@ -226,7 +231,7 @@ static XBOOL VxOBBOverlap(const VxOBB &a, const VxOBB &b) {
         const int second = j == 0 ? 0 : 1, third = j == 0 ? 1 : 0;
         const float projection[] = {delta.z,      b.m_Axis[j].z,     delta[second], b.m_Axis[j][second],
                                     delta[third], b.m_Axis[j][third]};
-        if (!VxOBBRadiusContains(context, radius, projection, 3))
+        if (!VxOBBRadiusContains(context, certified, radius, projection, 3))
             return FALSE;
     }
     for (int i = 0; i < 3; ++i)
@@ -249,7 +254,7 @@ static XBOOL VxOBBOverlap(const VxOBB &a, const VxOBB &b) {
                 radius[7] = e;
             }
             const float projection[] = {translation[v], rotation[u][j], -rotation[v][j], translation[u]};
-            if (!VxOBBRadiusContains(context, radius, projection, 2, true))
+            if (!VxOBBRadiusContains(context, certified, radius, projection, 2, true))
                 return FALSE;
         }
     return TRUE;
