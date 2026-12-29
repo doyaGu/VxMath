@@ -42,6 +42,11 @@
 #   include <dlfcn.h>
 #   include <fnmatch.h>
 #   include <limits.h>
+#   if defined(__APPLE__)
+#       include <mach-o/dyld.h>
+#   elif defined(__linux__) && defined(__GLIBC__)
+#       include <link.h>
+#   endif
 #   ifndef PATH_MAX
 #       define PATH_MAX 4096
 #   endif
@@ -1443,26 +1448,51 @@ XString VxGetModuleFileName(INSTANCE_HANDLE Handle) {
         bufferSize = bufferSize + bufferSize;
     }
 #else
-    if (Handle == NULL) {
-        // Get current executable path
-#ifdef __ANDROID__
-        char path[PATH_MAX];
-        if (!VxAndroidHasJVM())
-            return realpath("/proc/self/exe", path) ? path : "";
+    if (Handle) {
+#if defined(__linux__) && defined(__GLIBC__)
+        // dlopen returns a loader handle. The main executable has an empty link-map name.
+        struct link_map *module = NULL;
+        if (dlinfo(Handle, RTLD_DI_LINKMAP, &module) != 0 || !module)
+            return "";
+        if (module->l_name && *module->l_name)
+            return module->l_name;
+#else
+        void *executable = dlopen(NULL, RTLD_NOW);
+        const bool current = Handle == executable;
+        if (executable)
+            dlclose(executable);
+        if (!current) {
+            Dl_info info;
+            return dladdr(Handle, &info) && info.dli_fname ? info.dli_fname : "";
+        }
 #endif
+    }
+
+#ifdef __ANDROID__
+    if (VxAndroidHasJVM()) {
         const char *basePath = SDL_GetBasePath();
         return basePath ? basePath : "";
     }
-
-    Dl_info info;
-    if (dladdr(Handle, &info) && info.dli_fname) {
-        return info.dli_fname;
-    }
-#ifdef __ANDROID__
-    if (!VxAndroidHasJVM()) return "";
 #endif
+#if defined(__linux__)
+    char *file = realpath("/proc/self/exe", NULL);
+    if (!file)
+        return "";
+    XString path(file);
+    free(file);
+    return path;
+#elif defined(__APPLE__)
+    uint32_t size = 0;
+    _NSGetExecutablePath(NULL, &size);
+    if (!size || size > XString::MAX_LENGTH + 1u)
+        return "";
+    XArray<char> path;
+    path.Resize((int)size);
+    return _NSGetExecutablePath(path.Begin(), &size) == 0 ? path.Begin() : "";
+#else
     const char *basePath = SDL_GetBasePath();
     return basePath ? basePath : "";
+#endif
 #endif
 }
 

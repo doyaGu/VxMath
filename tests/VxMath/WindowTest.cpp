@@ -350,19 +350,22 @@ TEST_F(VxWindowFunctionsTest, UrlEscaping) {
 }
 
 TEST_F(VxWindowFunctionsTest, ModuleFunctions) {
-    // Get handle to the current executable
+    const XString executable = VxGetModuleFileName(nullptr);
+    ASSERT_FALSE(executable.IsEmpty());
+    ASSERT_TRUE(VxSetCurrentDirectory(m_tempDir.CStr()));
+
     INSTANCE_HANDLE hMod = VxGetModuleHandle(nullptr);
     ASSERT_NE(hMod, nullptr);
 
-    // Get the file name of the current executable
     XString modulePath = VxGetModuleFileName(hMod);
     ASSERT_FALSE(modulePath.IsEmpty());
+    EXPECT_STREQ(executable.CStr(), modulePath.CStr());
 
     XBuffer<char> moduleBuffer((size_t)modulePath.Length() + 1u, '\0');
     size_t pathLen = VxGetModuleFileName(hMod, moduleBuffer.Data(), moduleBuffer.Size());
-    ASSERT_GT(pathLen, 0);
+    ASSERT_EQ((size_t)modulePath.Length(), pathLen);
     EXPECT_STREQ(moduleBuffer.Data(), modulePath.CStr());
-    EXPECT_TRUE(VxFileExists(modulePath.CStr()));
+    EXPECT_TRUE(VxFileExists(modulePath.CStr())) << modulePath.CStr();
 }
 
 #ifdef _WIN32
