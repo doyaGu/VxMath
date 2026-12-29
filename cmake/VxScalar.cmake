@@ -16,6 +16,7 @@ function(vx_configure_scalar_arithmetic target)
         endif ()
         target_sources(${target} PRIVATE
                 "${scalar_root}/src/VxFloat80.cpp"
+                "${scalar_root}/src/VxScalar.cpp"
                 "${scalar_root}/src/VxParameterMath.cpp")
         target_link_libraries(${target} PRIVATE libx87::x87)
     endif ()

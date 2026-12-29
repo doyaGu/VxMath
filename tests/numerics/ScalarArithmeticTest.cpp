@@ -3,6 +3,9 @@
 #include "VxFPUControlWord.h"
 #include "VxScalar.h"
 #include "VxVector.h"
+#if VXMATH_ENABLE_X87_EMULATION
+#include "VxFloat80.h"
+#endif
 
 #include <string.h>
 
@@ -32,94 +35,165 @@ TEST_F(ScalarArithmeticTest, ScalarOperationsComposeWithoutKnowingTheirRepresent
     const XWORD precisions[] = {0, 0x0200, 0x0300};
     for (XWORD precision : precisions) {
         VxSetFPUControlWord(static_cast<XWORD>((VxGetFPUControlWord() & ~0x0300) | precision));
-        VxScalarContext arithmetic;
-        VxScalarInitContext(arithmetic);
-        const VxScalar one = VxScalarLoad(arithmetic, 1);
-        const VxScalar two = VxScalarAdd(arithmetic, one, one);
-        const VxScalar nine = VxScalarLoad(arithmetic, 9);
-        const VxScalar root = VxScalarSquareRoot(arithmetic, nine);
-        EXPECT_EQ(3, VxScalarStore(arithmetic, root));
-        EXPECT_EQ(8, VxScalarStore(arithmetic, VxScalarSubtract(arithmetic, nine, one)));
-        EXPECT_EQ(4.5f, VxScalarStore(arithmetic, VxScalarDivide(arithmetic, nine, two)));
-        EXPECT_EQ(6, VxScalarStore(arithmetic, VxScalarMultiply(arithmetic, root, two)));
-        const VxScalar negative = VxScalarNegate(arithmetic, root);
-        EXPECT_EQ(-3, VxScalarStore(arithmetic, negative));
-        EXPECT_EQ(3, VxScalarStore(arithmetic, VxScalarAbsolute(arithmetic, negative)));
-        EXPECT_EQ(VXSCALAR_LESS, VxScalarCompare(arithmetic, one, two));
-        EXPECT_EQ(VXSCALAR_GREATER, VxScalarCompare(arithmetic, two, one));
-        EXPECT_EQ(VXSCALAR_EQUAL, VxScalarCompare(arithmetic, one, one));
+        const VxScalarContext math;
+        const VxScalar one = math.Load(1);
+        const VxScalar two = one + one;
+        const VxScalar nine = math.Load(9);
+        const VxScalar root = nine.SquareRoot();
+        EXPECT_EQ(3, root.ToFloat());
+        EXPECT_EQ(8, (nine - one).ToFloat());
+        EXPECT_EQ(4.5f, (nine / two).ToFloat());
+        EXPECT_EQ(6, (root * two).ToFloat());
+        EXPECT_EQ(-3, (-root).ToFloat());
+        EXPECT_EQ(3, (-root).Absolute().ToFloat());
+        EXPECT_EQ(VXSCALAR_LESS, one.Compare(two));
+        EXPECT_EQ(VXSCALAR_GREATER, two.Compare(one));
+        EXPECT_EQ(VXSCALAR_EQUAL, one.Compare(one));
     }
-}
-
-TEST_F(ScalarArithmeticTest, ScalarValuesPreserveSignedZeroAndUnorderedComparisons) {
-    VxScalarContext arithmetic;
-    VxScalarInitContext(arithmetic);
-    const VxScalar zero = VxScalarLoad(arithmetic, 0);
-    const float negative = VxScalarStore(arithmetic, VxScalarNegate(arithmetic, zero));
-    uint32_t bits;
-    memcpy(&bits, &negative, sizeof(bits));
-    EXPECT_EQ(0x80000000u, bits);
-    const VxScalar unordered = VxScalarDivide(arithmetic, zero, zero);
-    EXPECT_EQ(VXSCALAR_UNORDERED, VxScalarCompare(arithmetic, unordered, zero));
 }
 
 TEST_F(ScalarArithmeticTest, ScalarLoadsPreserveIntegerAndDoubleValuesUntilStorage) {
     const XWORD precisions[] = {0, 0x0200, 0x0300};
     for (XWORD precision : precisions) {
         VxSetFPUControlWord(static_cast<XWORD>((VxGetFPUControlWord() & ~0x0300) | precision));
-        VxScalarContext arithmetic;
-        VxScalarInitContext(arithmetic);
-        const VxScalar integer = VxScalarLoad(arithmetic, int32_t(16777217));
-        EXPECT_EQ(16777217.0, VxScalarStoreDouble(arithmetic, integer));
-        EXPECT_EQ(16777216.0f, VxScalarStore(arithmetic, integer));
+        const VxScalarContext math;
+        const VxScalar integer = math.Load(int32_t(16777217));
+        EXPECT_EQ(16777217.0, integer.ToDouble());
+        EXPECT_EQ(16777216.0f, integer.ToFloat());
         const double precise = 1.0000000000000002;
-        const VxScalar value = VxScalarLoad(arithmetic, precise);
-        EXPECT_EQ(precise, VxScalarStoreDouble(arithmetic, value));
-        EXPECT_EQ(1.0f, VxScalarStore(arithmetic, value));
+        const VxScalar value = math.Load(precise);
+        EXPECT_EQ(precise, value.ToDouble());
+        EXPECT_EQ(1.0f, value.ToFloat());
     }
 }
 
 #if VXMATH_ENABLE_X87_EMULATION
 TEST_F(ScalarArithmeticTest, ScalarSequenceKeepsItsInitialPrecisionWhenTheThreadEnvironmentChanges) {
     VxSetFPUControlWord(0x007f);
-    VxScalarContext arithmetic;
-    VxScalarInitContext(arithmetic);
+    const VxScalarContext narrow;
     VxSetFPUControlWord(0x037f);
-    const VxScalar base = VxScalarLoad(arithmetic, 16777216);
-    const VxScalar sum = VxScalarAdd(arithmetic, base, VxScalarLoad(arithmetic, 1));
-    EXPECT_EQ(0, VxScalarStore(arithmetic, VxScalarSubtract(arithmetic, sum, base)));
-
-    VxScalarContext next;
-    VxScalarInitContext(next);
-    const VxScalar wide = VxScalarAdd(next, base, VxScalarLoad(next, 1));
-    EXPECT_EQ(1, VxScalarStore(next, VxScalarSubtract(next, wide, base)));
+    const VxScalarContext wide;
+    const VxScalar base = narrow.Load(16777216);
+    EXPECT_EQ(0, (base + 1 - base).ToFloat());
+    EXPECT_EQ(1, (wide.Load(16777216) + 1 - 16777216).ToFloat());
 }
 #endif
 
 TEST_F(ScalarArithmeticTest, ScalarStoreRoundsIntermediateResultsToFloat) {
     const XWORD precisions[] = {0x0200, 0x0300};
-    for (XWORD precision : precisions) {
-        VxSetFPUControlWord(static_cast<XWORD>((VxGetFPUControlWord() & ~0x0300) | precision));
-        VxScalarContext arithmetic;
-        VxScalarInitContext(arithmetic);
-        const VxScalar coefficient =
-            VxScalarMultiply(arithmetic, VxScalarLoad(arithmetic, 4.16666651f), VxScalarLoad(arithmetic, 0.001f));
-        const float result =
-            VxScalarStore(arithmetic, VxScalarMultiply(arithmetic, coefficient, VxScalarLoad(arithmetic, 7)));
-        const float storedCoefficient = VxScalarStore(arithmetic, coefficient);
-        const float rounded =
-            VxScalarStore(arithmetic, VxScalarMultiply(arithmetic, VxScalarLoad(arithmetic, storedCoefficient),
-                                                       VxScalarLoad(arithmetic, 7)));
-#if VXMATH_ENABLE_X87_EMULATION
+    for (int i = 0; i < 2; ++i) {
+        VxSetFPUControlWord(static_cast<XWORD>(0x007f | precisions[i]));
+        const VxScalarContext math;
+        const VxScalar coefficient = math.Load(4.16666651f) * 0.001f;
+        const float result = (coefficient * 7).ToFloat();
+        const float rounded = (math.Load(coefficient.ToFloat()) * 7).ToFloat();
         EXPECT_EQ(0.02916666679084301f, result);
         EXPECT_NE(result, rounded);
-#else
-        volatile float stored = 4.16666651f * 0.001f;
-        (void)result;
-        EXPECT_EQ(stored * 7, rounded);
-#endif
     }
 }
+
+TEST_F(ScalarArithmeticTest, ExpressionsPreserveOperandOrderAndStorageBoundaries) {
+    const VxScalarContext math;
+    const VxScalar base = math.Load(16777216);
+    const VxScalar sum = base + 1;
+    EXPECT_EQ(1.0, (sum - base).ToDouble());
+    EXPECT_EQ(0.0, (sum.ToFloat() - base).ToDouble());
+    EXPECT_EQ(-1.0, (16777216.0 - sum).ToDouble());
+    EXPECT_EQ(0.25, (2 / math.Load(8.0f)).ToDouble());
+    EXPECT_EQ(1.0000000000000002, (1.0000000000000002 * math.Load(1)).ToDouble());
+
+    VxScalar value = math.Load(4);
+    value += 2.0f;
+    value *= math.Load(3);
+    value -= 6.0;
+    value /= 3;
+    EXPECT_EQ(2.0, (-value).Absolute().SquareRoot().ToDouble());
+    EXPECT_TRUE(4 == value && value == 4.0f && value != 3 && 3 != value);
+    EXPECT_TRUE(3 < value && value > 3 && 5 > value && value < 5);
+    EXPECT_TRUE(4 <= value && value >= 4 && 4 >= value && value <= 4);
+    EXPECT_FALSE(5 <= value || value >= 5 || 3 >= value || value <= 3);
+}
+
+TEST_F(ScalarArithmeticTest, ExpressionPrecisionIsIndependentOfTheStoreWidth) {
+    const VxScalar value = VxScalarContext().Load(9007199254740992.0);
+    const VxScalar sum = value + 1;
+    EXPECT_EQ(9007199254740992.0, sum.ToDouble());
+#if VXMATH_ENABLE_X87_EMULATION
+    EXPECT_EQ(1.0f, (sum - value).ToFloat());
+#else
+    EXPECT_EQ(0.0f, (sum - value).ToFloat());
+#endif
+}
+
+TEST_F(ScalarArithmeticTest, ExpressionsPreserveSignedZeroAndUnorderedRelations) {
+    const VxScalarContext math;
+    const VxScalar zero = math.Load(0);
+    const float negative = (-zero).ToFloat();
+    uint32_t bits;
+    memcpy(&bits, &negative, sizeof(bits));
+    EXPECT_EQ(0x80000000u, bits);
+    EXPECT_TRUE(-zero == zero);
+    const VxScalar nan = zero / zero;
+    EXPECT_EQ(VXSCALAR_UNORDERED, nan.Compare(zero));
+    EXPECT_TRUE(nan != nan && 0 != nan);
+    EXPECT_FALSE(nan == 0 || nan < 0 || nan > 0 || nan <= 0 || nan >= 0);
+    EXPECT_FALSE(0 == nan || 0 < nan || 0 > nan || 0 <= nan || 0 >= nan);
+}
+
+TEST_F(ScalarArithmeticTest, ExpressionsMatchReferenceInEveryArithmeticMode) {
+    const XWORD precisions[] = {0, 0x0200, 0x0300};
+    for (int p = 0; p < 3; ++p) {
+        for (int r = 0; r < 4; ++r) {
+            const XWORD word = static_cast<XWORD>(0x007f | precisions[p] | (r << 10));
+            VxSetFPUControlWord(word);
+            const VxScalarContext math;
+            VxSetFPUControlWord(0x037f);
+            const VxScalar one = math.Load(1);
+            const VxScalar root = (one / 3 + 1.0f).SquareRoot();
+            const VxScalar result = root * root - 1.0;
+#if VXMATH_ENABLE_X87_EMULATION
+            VxFloatContext reference;
+            VxFloatInitContext(reference, word);
+            const VxFloat80 a = VxFloat80Load(reference, 1);
+            const VxFloat80 b = VxFloat80Load(reference, 3);
+            const VxFloat80 third = VxFloat80Divide(reference, a, b);
+            const VxFloat80 expectedRoot = VxFloat80SquareRoot(reference, VxFloat80Add(reference, third, a));
+            const VxFloat80 square = VxFloat80Multiply(reference, expectedRoot, expectedRoot);
+            const VxFloat80 expected = VxFloat80Subtract(reference, square, a);
+            EXPECT_EQ(VxFloat80StoreFloat(reference, expected), result.ToFloat());
+            EXPECT_EQ(VxFloat80StoreDouble(reference, expected), result.ToDouble());
+            const VxFloat80 negative = VxFloat80Divide(reference, VxFloat80Negate(reference, a), b);
+            EXPECT_EQ(VxFloat80StoreFloat(reference, negative), (-one / 3).ToFloat());
+            EXPECT_EQ(VxFloat80StoreFloat(reference, VxFloat80Negate(reference, third)), (-(one / 3)).ToFloat());
+#else
+            const double expectedRoot = sqrt(1.0 / 3.0 + 1.0);
+            const double expected = expectedRoot * expectedRoot - 1.0;
+            EXPECT_EQ((float)expected, result.ToFloat());
+            EXPECT_EQ(expected, result.ToDouble());
+            EXPECT_EQ((float)(-1.0 / 3.0), (-one / 3).ToFloat());
+            EXPECT_EQ((float)(-1.0 / 3.0), (-(one / 3)).ToFloat());
+#endif
+        }
+    }
+}
+
+#if VXMATH_ENABLE_X87_EMULATION
+TEST_F(ScalarArithmeticTest, StoredValuesKeepTheirModeAndFloat80AccumulatesExceptionsIndependently) {
+    VxSetFPUControlWord(0x0b7f);
+    const VxScalar wide = VxScalarContext().Load(16777217);
+    VxSetFPUControlWord(0x007f);
+    EXPECT_EQ(1.0, (wide - 16777216).ToDouble());
+    EXPECT_EQ(16777218.0f, wide.ToFloat());
+    VxFloatContext reference;
+    VxFloatInitContext(reference, VXFLOAT_PRECISION_64, VXFLOAT_ROUND_UP);
+    const VxFloat80 value = VxFloat80Load(reference, 16777217);
+    EXPECT_EQ(0u, VxFloatGetExceptionFlags(reference));
+    EXPECT_EQ(wide.ToFloat(), VxFloat80StoreFloat(reference, value));
+    VxFloat80Divide(reference, value, VxFloat80Load(reference, 0));
+    EXPECT_EQ(VXFLOAT_EXCEPTION_INEXACT_RESULT | VXFLOAT_EXCEPTION_DIVISION_BY_ZERO,
+              VxFloatGetExceptionFlags(reference));
+}
+#endif
 
 TEST_F(ScalarArithmeticTest, NormalizationAppliesTheRequestedSignedLength) {
     const VxVector direction(6, 8, 0);

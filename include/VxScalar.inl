@@ -2,132 +2,102 @@
 #define VXSCALAR_INL
 
 #if VXMATH_ENABLE_X87_EMULATION
-#include "VxFPUControlWord.h"
 
-inline void VxScalarInitContext(VxScalarContext &context) { VxFloatInitContext(context, VxGetFPUControlWord()); }
-
-inline VxScalar VxScalarLoad(VxScalarContext &context, float value) { return VxFloat80Load(context, value); }
-
-inline VxScalar VxScalarLoad(VxScalarContext &context, double value) { return VxFloat80Load(context, value); }
-
-inline VxScalar VxScalarLoad(VxScalarContext &context, int32_t value) { return VxFloat80Load(context, value); }
-
-inline float VxScalarStore(VxScalarContext &context, const VxScalar &value) {
-    return VxFloat80StoreFloat(context, value);
+inline VxScalar VxScalar::Absolute() const {
+    VxScalar result = *this;
+    result.m_SignExponent &= 0x7fff;
+    return result;
 }
 
-inline double VxScalarStoreDouble(VxScalarContext &context, const VxScalar &value) {
-    return VxFloat80StoreDouble(context, value);
+inline VxScalar VxScalar::operator-() const {
+    VxScalar result = *this;
+    result.m_SignExponent ^= 0x8000;
+    return result;
 }
 
-inline VxScalar VxScalarAdd(VxScalarContext &context, const VxScalar &first, const VxScalar &second) {
-    return VxFloat80Add(context, first, second);
+inline bool VxScalar::operator==(const VxScalar &other) const { return Compare(other) == VXSCALAR_EQUAL; }
+inline bool VxScalar::operator!=(const VxScalar &other) const { return Compare(other) != VXSCALAR_EQUAL; }
+inline bool VxScalar::operator<(const VxScalar &other) const { return Compare(other) == VXSCALAR_LESS; }
+inline bool VxScalar::operator>(const VxScalar &other) const { return Compare(other) == VXSCALAR_GREATER; }
+
+inline bool VxScalar::operator<=(const VxScalar &other) const {
+    const VxScalarRelation relation = Compare(other);
+    return relation == VXSCALAR_LESS || relation == VXSCALAR_EQUAL;
 }
 
-inline VxScalar VxScalarSubtract(VxScalarContext &context, const VxScalar &first, const VxScalar &second) {
-    return VxFloat80Subtract(context, first, second);
-}
-
-inline VxScalar VxScalarMultiply(VxScalarContext &context, const VxScalar &first, const VxScalar &second) {
-    return VxFloat80Multiply(context, first, second);
-}
-
-inline VxScalar VxScalarDivide(VxScalarContext &context, const VxScalar &first, const VxScalar &second) {
-    return VxFloat80Divide(context, first, second);
-}
-
-inline VxScalar VxScalarSquareRoot(VxScalarContext &context, const VxScalar &value) {
-    return VxFloat80SquareRoot(context, value);
-}
-
-inline VxScalar VxScalarAbsolute(VxScalarContext &context, const VxScalar &value) {
-    return VxFloat80Absolute(context, value);
-}
-
-inline VxScalar VxScalarNegate(VxScalarContext &context, const VxScalar &value) {
-    return VxFloat80Negate(context, value);
-}
-
-inline VxScalarRelation VxScalarCompare(VxScalarContext &context, const VxScalar &first, const VxScalar &second) {
-    return static_cast<VxScalarRelation>(VxFloat80Compare(context, first, second));
+inline bool VxScalar::operator>=(const VxScalar &other) const {
+    const VxScalarRelation relation = Compare(other);
+    return relation == VXSCALAR_GREATER || relation == VXSCALAR_EQUAL;
 }
 
 #else
 #include <math.h>
 
-inline void VxScalarInitContext(VxScalarContext &context) { (void)context; }
+inline VxScalarContext::VxScalarContext() {}
+inline VxScalar VxScalarContext::Load(float value) const { return VxScalar(value); }
+inline VxScalar VxScalarContext::Load(double value) const { return VxScalar(value); }
+inline VxScalar VxScalarContext::Load(int32_t value) const { return VxScalar(value); }
 
-inline VxScalar VxScalarLoad(VxScalarContext &context, float value) {
-    (void)context;
-    return value;
-}
-
-inline VxScalar VxScalarLoad(VxScalarContext &context, double value) {
-    (void)context;
-    return value;
-}
-
-inline VxScalar VxScalarLoad(VxScalarContext &context, int32_t value) {
-    (void)context;
-    return value;
-}
-
-inline float VxScalarStore(VxScalarContext &context, const VxScalar &value) {
-    (void)context;
-    volatile float stored = static_cast<float>(value);
+inline float VxScalar::ToFloat() const {
+    volatile float stored = static_cast<float>(m_Value);
     return stored;
 }
 
-inline double VxScalarStoreDouble(VxScalarContext &context, const VxScalar &value) {
-    (void)context;
-    volatile double stored = value;
+inline double VxScalar::ToDouble() const {
+    volatile double stored = m_Value;
     return stored;
 }
 
-inline VxScalar VxScalarAdd(VxScalarContext &context, const VxScalar &first, const VxScalar &second) {
-    (void)context;
-    return first + second;
-}
+inline VxScalar VxScalar::SquareRoot() const { return VxScalar(sqrt(m_Value)); }
+inline VxScalar VxScalar::Absolute() const { return VxScalar(fabs(m_Value)); }
+inline VxScalar VxScalar::operator-() const { return VxScalar(-m_Value); }
+inline VxScalar VxScalar::operator+(const VxScalar &other) const { return VxScalar(m_Value + other.m_Value); }
+inline VxScalar VxScalar::operator-(const VxScalar &other) const { return VxScalar(m_Value - other.m_Value); }
+inline VxScalar VxScalar::operator*(const VxScalar &other) const { return VxScalar(m_Value * other.m_Value); }
+inline VxScalar VxScalar::operator/(const VxScalar &other) const { return VxScalar(m_Value / other.m_Value); }
 
-inline VxScalar VxScalarSubtract(VxScalarContext &context, const VxScalar &first, const VxScalar &second) {
-    (void)context;
-    return first - second;
-}
-
-inline VxScalar VxScalarMultiply(VxScalarContext &context, const VxScalar &first, const VxScalar &second) {
-    (void)context;
-    return first * second;
-}
-
-inline VxScalar VxScalarDivide(VxScalarContext &context, const VxScalar &first, const VxScalar &second) {
-    (void)context;
-    return first / second;
-}
-
-inline VxScalar VxScalarSquareRoot(VxScalarContext &context, const VxScalar &value) {
-    (void)context;
-    return sqrt(value);
-}
-
-inline VxScalar VxScalarAbsolute(VxScalarContext &context, const VxScalar &value) {
-    (void)context;
-    return fabs(value);
-}
-
-inline VxScalar VxScalarNegate(VxScalarContext &context, const VxScalar &value) {
-    (void)context;
-    return -value;
-}
-
-inline VxScalarRelation VxScalarCompare(VxScalarContext &context, const VxScalar &first, const VxScalar &second) {
-    (void)context;
-    if (first < second)
+inline VxScalarRelation VxScalar::Compare(const VxScalar &other) const {
+    if (m_Value < other.m_Value)
         return VXSCALAR_LESS;
-    if (first > second)
+    if (m_Value > other.m_Value)
         return VXSCALAR_GREATER;
-    return first == second ? VXSCALAR_EQUAL : VXSCALAR_UNORDERED;
+    return m_Value == other.m_Value ? VXSCALAR_EQUAL : VXSCALAR_UNORDERED;
 }
+
+inline bool VxScalar::operator==(const VxScalar &other) const { return m_Value == other.m_Value; }
+inline bool VxScalar::operator!=(const VxScalar &other) const { return m_Value != other.m_Value; }
+inline bool VxScalar::operator<(const VxScalar &other) const { return m_Value < other.m_Value; }
+inline bool VxScalar::operator>(const VxScalar &other) const { return m_Value > other.m_Value; }
+inline bool VxScalar::operator<=(const VxScalar &other) const { return m_Value <= other.m_Value; }
+inline bool VxScalar::operator>=(const VxScalar &other) const { return m_Value >= other.m_Value; }
 
 #endif
+
+template <class T> inline VxScalar &VxScalar::operator+=(const T &other) { return *this = *this + other; }
+template <class T> inline VxScalar &VxScalar::operator-=(const T &other) { return *this = *this - other; }
+template <class T> inline VxScalar &VxScalar::operator*=(const T &other) { return *this = *this * other; }
+template <class T> inline VxScalar &VxScalar::operator/=(const T &other) { return *this = *this / other; }
+
+template <class T> inline VxScalar VxScalar::operator+(T b) const { return *this + Context().Load(b); }
+template <class T> inline VxScalar VxScalar::operator-(T b) const { return *this - Context().Load(b); }
+template <class T> inline VxScalar VxScalar::operator*(T b) const { return *this * Context().Load(b); }
+template <class T> inline VxScalar VxScalar::operator/(T b) const { return *this / Context().Load(b); }
+template <class T> inline bool VxScalar::operator==(T b) const { return *this == Context().Load(b); }
+template <class T> inline bool VxScalar::operator!=(T b) const { return *this != Context().Load(b); }
+template <class T> inline bool VxScalar::operator<(T b) const { return *this < Context().Load(b); }
+template <class T> inline bool VxScalar::operator>(T b) const { return *this > Context().Load(b); }
+template <class T> inline bool VxScalar::operator<=(T b) const { return *this <= Context().Load(b); }
+template <class T> inline bool VxScalar::operator>=(T b) const { return *this >= Context().Load(b); }
+
+template <class T> inline VxScalar operator+(T a, const VxScalar &b) { return b.Context().Load(a) + b; }
+template <class T> inline VxScalar operator-(T a, const VxScalar &b) { return b.Context().Load(a) - b; }
+template <class T> inline VxScalar operator*(T a, const VxScalar &b) { return b.Context().Load(a) * b; }
+template <class T> inline VxScalar operator/(T a, const VxScalar &b) { return b.Context().Load(a) / b; }
+template <class T> inline bool operator==(T a, const VxScalar &b) { return b.Context().Load(a) == b; }
+template <class T> inline bool operator!=(T a, const VxScalar &b) { return b.Context().Load(a) != b; }
+template <class T> inline bool operator<(T a, const VxScalar &b) { return b.Context().Load(a) < b; }
+template <class T> inline bool operator>(T a, const VxScalar &b) { return b.Context().Load(a) > b; }
+template <class T> inline bool operator<=(T a, const VxScalar &b) { return b.Context().Load(a) <= b; }
+template <class T> inline bool operator>=(T a, const VxScalar &b) { return b.Context().Load(a) >= b; }
 
 #endif // VXSCALAR_INL

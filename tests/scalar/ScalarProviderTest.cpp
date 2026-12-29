@@ -10,15 +10,19 @@
 #include <string.h>
 
 // A scalar-only host supplies its environment without the full VxMath library.
-XWORD VxGetFPUControlWord() { return 0x037f; }
+static unsigned controlReads;
+XWORD VxGetFPUControlWord() {
+    ++controlReads;
+    return 0x037f;
+}
 
 int main() {
-    VxScalarContext arithmetic;
-    VxScalarInitContext(arithmetic);
-    const VxScalar first = VxScalarLoad(arithmetic, 16777217);
-    const VxScalar second = VxScalarLoad(arithmetic, 0.25);
-    const VxScalar sum = VxScalarAdd(arithmetic, first, second);
-    unsigned failures = VxScalarStoreDouble(arithmetic, sum) != 16777217.25;
+    const VxScalarContext math;
+    const VxScalar first = math.Load(16777217);
+    const VxScalar second = math.Load(0.25);
+    unsigned failures = (first + second).ToDouble() != 16777217.25;
+    failures += (3.0f / math.Load(9).SquareRoot()).ToFloat() != 1.0f;
+    failures += controlReads != (VXMATH_ENABLE_X87_EMULATION ? 1u : 0u);
 #ifdef VX_HAS_PARAMETER_MATH
     failures += VxParameterMath::Scale(6.0f, 0.5f) != 3.0f;
     failures += VxParameterMath::Subtract(1.0f, ldexpf(1.0f, -25)) != 1.0f;               // a tie, to even

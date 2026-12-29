@@ -30,27 +30,33 @@ Installed CMake packages resolve the shared `libx87::x87` target with
 
 ## Interface and state
 
-Consumers compose scalar expressions through `VxScalar.h`: initialize a
-`VxScalarContext`, load float, double or integer inputs, apply scalar operations,
-and store at the required write boundaries. The value and context are plain
-data. Callers do not inspect their representation, select a backend or test
-the emulation build option. With emulation disabled the same interface uses
-native double intermediates and does not link the numerical backend.
-These evaluation rules apply to explicit scalar operations. Ordinary mixed
-float/double expressions continue to use C++ promotion rules.
-`VxScalarStore` and `VxScalarStoreDouble` provide explicit binary32/binary64
-write boundaries in either mode.
+Construct a `VxScalarContext` once per sequence. Its `Load` functions accept
+`float`, `double` and `int32_t`. Introduce a scalar before the first arithmetic
+operation that needs the selected precision. For example, `math.Load(a - b)`
+would already have subtracted two native operands.
 
 ```cpp
 #include "VxScalar.h"
 
-VxScalarContext arithmetic;
-VxScalarInitContext(arithmetic);
-const VxScalar product = VxScalarMultiply(arithmetic,
-    VxScalarLoad(arithmetic, first), VxScalarLoad(arithmetic, second));
-const float result = VxScalarStore(arithmetic,
-    VxScalarAdd(arithmetic, product, VxScalarLoad(arithmetic, offset)));
+const VxScalarContext math;
+const VxScalar product = math.Load(first) * second;
+const float result = (product + offset).ToFloat();
 ```
+
+`ToFloat()` and `ToDouble()` round at explicit storage boundaries. There is no
+implicit conversion back to a native number. With emulation enabled each
+16-byte scalar holds its register bits, precision and rounding direction.
+A value remains valid after the context changes or goes out of scope.
+Operands of an expression must use the same precision and rounding.
+With emulation disabled the scalar contains one double and the operators
+are inline. Neither representation is a file format. Rebuild consumers
+when changing the scalar headers or the emulation option.
+
+The context is a snapshot. Construct a new one after changing the control
+word. Mixed operands follow the scalar's mode and accept the same three
+input types as `Load`. Convert other types explicitly before the expression.
+For accumulated exception flags use `VxFloatContext` and the `VxFloat80`
+functions inside VxMath.
 
 Keep domain algorithms in their owning module. The scalar interface supplies
 arithmetic primitives and explicit storage; it does not implement behaviors,
