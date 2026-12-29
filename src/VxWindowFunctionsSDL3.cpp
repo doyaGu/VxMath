@@ -780,6 +780,10 @@ static XBOOL VxCreateNativeDirectory(const char *path) {
 
 XBOOL VxMakeDirectory(const char *path) {
 #ifdef _WIN32
+    // SDL's recursive creation treats the extended drive or UNC prefix
+    // as a directory. Walk its parents from the volume root instead.
+    if (path && !strncmp(path, "\\\\?\\", 4) && !VxCreateFileTree(path))
+        return FALSE;
     XArray<char> native;
     if (!VxPathToUtf8(path, native))
         return FALSE;
