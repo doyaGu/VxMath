@@ -205,8 +205,15 @@ ctest --test-dir build/numerics -C Release --output-on-failure
 The same cases run with SIMD enabled and disabled. They check precision,
 rounding, exception state, register encoding, original matrix and vector
 snapshots, and original OBB query outputs at all three precisions.
-`Float80Benchmark` and `Float80ScalarBenchmark` report throughput and checksums.
-These measure numerical work; whole-game performance is checked separately.
+`Float80Benchmark` and `Float80ScalarBenchmark` measure the stateful
+interface at all three precisions. The standalone libx87 target
+`libx87_bench_arithmetic` measures the register operations. `VxMathPerf`
+reports `matrix_from_rotation_*` in batches of 8192 rotations. Each batch
+changes the pairing of angles and axes. The small and wide ranges extend
+to 0.15 and 12 radians respectively, and the right-angle cases use ±pi/2.
+`ScalarBenchmark` compares expression throughput with stateful `VxFloat80`
+operations. `ScalarNativeBenchmark` uses native double arithmetic as its
+reference. Both compare the last 32,768 stored results bit for bit.
 `ScalarNativeTest` links neither VxMath nor the numerical backend, so an
 accidental dependency from the disabled scalar interface fails at link time.
 

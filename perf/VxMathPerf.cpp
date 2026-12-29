@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "VxBlitEngine.h"
+#include "VxFPUControlWord.h"
 #include "VxMath.h"
 
 #if defined(_WIN32)
@@ -616,6 +617,39 @@ int main(int argc, char **argv) {
         RUN_CASE("rotate_vector_many", backend, sizeof(VxVector) * static_cast<size_t>(kCount) * 2, kWarmup, kMeasure, {
             Vx3DRotateVectorMany(out.data(), m, in.data(), kCount, sizeof(VxVector));
         });
+
+        const int rotations = 8192;
+        PerfBuffer<VxMatrix> matrices(rotations);
+        const XWORD saved = VxGetFPUControlWord();
+#if VXMATH_ENABLE_X87_EMULATION
+        const XWORD words[] = {0x007f, 0x027f, 0x037f, 0x047f, 0x067f, 0x077f};
+        const char *modes[] = {"24", "53", "64", "24_down", "53_down", "64_down"};
+#else
+        const XWORD words[] = {saved};
+        const char *modes[] = {"native"};
+#endif
+        const char *ranges[] = {"small", "wide", "right"};
+        PerfBuffer<float> angles(rotations);
+        for (unsigned mode = 0; mode < sizeof(words) / sizeof(words[0]); ++mode) {
+            VxSetFPUControlWord(words[mode]);
+            for (int range = 0; range < 3; ++range) {
+                char name[80];
+                snprintf(name, sizeof(name), "matrix_from_rotation_%s_%s", modes[mode], ranges[range]);
+                for (int i = 0; i < rotations; ++i)
+                    angles[i] = range == 2 ? (in[i].y < 0 ? -HALFPI : HALFPI)
+                                           : in[i].y * (range == 0 ? 0.0015f : 0.12f);
+                unsigned offset = 0;
+                volatile float sample = 0;
+                RUN_CASE(name, backend, (sizeof(VxVector) + sizeof(VxMatrix)) * rotations, kWarmup, kMeasure, {
+                    for (int i = 0; i < rotations; ++i)
+                        Vx3DMatrixFromRotation(matrices[i], in[i], angles[(i + offset) % rotations]);
+                    sample = matrices[offset % rotations][offset % 3][(offset / 3) % 3];
+                    ++offset;
+                });
+                (void)sample;
+            }
+        }
+        VxSetFPUControlWord(saved);
     }
 
     {
