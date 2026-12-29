@@ -4,6 +4,9 @@
 
 #include <libx87/cert.h>
 #include <libx87/x87.h>
+#include <float.h>
+#include <math.h>
+#include <string.h>
 
 #if !defined(VX_SIMD_SSE)
 static float VxFloat32Add(float first, float second) {
@@ -339,6 +342,73 @@ void Vx3DInverseMatrix(VxMatrix &result, const VxMatrix &source) {
     result = out;
 }
 
+static bool VxUseHardwareRounding() {
+#if FLT_EVAL_METHOD == 0 && (!defined(_M_IX86) || _M_IX86_FP >= 2) && !defined(__FAST_MATH__)
+    return x87_cert_round_nearest();
+#else
+    return false;
+#endif
+}
+
+// Inspect the encoding even when the host treats subnormals as zero.
+static inline uint32_t VxFloatMagnitudeBits(float value) {
+    uint32_t bits;
+    memcpy(&bits, &value, sizeof(bits));
+    return bits & 0x7fffffffu;
+}
+
+// The operands are normal or zero and the caller has checked round-to-nearest.
+// Include the rounding of both interval endpoints in the error allowance.
+static inline bool VxRotationRoundsToFloat(double value, double error) {
+    return (float)(value - error) == (float)(value + error);
+}
+
+// Only the float stores of FSIN and FCOS are needed. For |angle| <= 4096
+// the quadrant fits in 12 bits, so its product with the leading 33 bits
+// of pi/2 is exact. The difference from x87's 66-bit reduction is < 1e-17.
+static bool VxSinCosCertified(float angle, float &s, float &c) {
+    const uint32_t bits = VxFloatMagnitudeBits(angle);
+    if (!bits) {
+        s = angle;
+        c = 1.0f;
+        return true;
+    }
+    if (bits < 0x32000000u || bits > 0x45800000u) return false; // 2^-27 to 4096
+    const int quadrant = (int)(angle * 0.63661977236758134 + (angle < 0 ? -0.5 : 0.5));
+    const double x = (angle - quadrant * 1.57079632673412561417) - quadrant * 6.07710050650619225e-11;
+    const double t = x * x;
+    // On [-pi/4, pi/4] the first omitted terms are below 2.1e-14.
+    // The sine error scales with x. Allow another 2e-17 for the split
+    // reduction near multiples of pi/2, where a fixed 1e-12 loses precision.
+    const double sp = 1.0 / 362880 + t * (-1.0 / 39916800 + t / 6227020800.0);
+    const double cp = 1.0 / 40320 + t * (-1.0 / 3628800 + t * (1.0 / 479001600 - t / 87178291200.0));
+    const double sine = x * (1.0 + t * (-1.0 / 6 + t * (1.0 / 120 + t * (-1.0 / 5040 + t * sp))));
+    const double cosine = 1.0 + t * (-1.0 / 2 + t * (1.0 / 24 + t * (-1.0 / 720 + t * cp)));
+    if (!VxRotationRoundsToFloat(sine, 1e-13 * fabs(x) + 2e-17) ||
+        !VxRotationRoundsToFloat(cosine, 1e-13))
+        return false;
+    const float a = (float)sine, b = (float)cosine;
+    const unsigned q = (unsigned)quadrant;
+    s = (q & 1) ? b : a;
+    c = (q & 1) ? a : b;
+    if (q & 2) s = -s;
+    if ((q + 1) & 2) c = -c;
+    return true;
+}
+
+static void VxStoredSinCos(x87_ctx_t math, bool nearest, float angle, float &s, float &c) {
+    if (nearest && VxSinCosCertified(angle, s, c))
+        return;
+    const x87_float80_t a = x87_from_f32(angle);
+    c = x87_to_f32(math, x87_cos(math, a));
+    s = x87_to_f32(math, x87_sin(math, a));
+}
+
+static inline bool VxIsSmallEulerAngle(float angle, const x87_float80_t &epsilon) {
+    const x87_rel_t relation = x87_compare(x87_abs(x87_from_f32(angle)), epsilon);
+    return relation == X87_LESS || relation == X87_EQUAL;
+}
+
 // 0x2429B280. The sines and cosines are stored to float, except the cosine of eaz, which stays in its register until
 // its products are stored. An angle of at most 1e-8 (a double) counts as zero.
 void Vx3DMatrixFromEulerAngles(VxMatrix &Mat, float eax, float eay, float eaz)
@@ -346,19 +416,15 @@ void Vx3DMatrixFromEulerAngles(VxMatrix &Mat, float eax, float eay, float eaz)
     float *const m = &Mat[0][0];
     const x87_ctx_t math = x87_ctx_from_cw(VxGetFPUControlWord());
     const x87_float80_t eps = x87_from_f64(9.99999993922529e-09);   // the qword at 0x242a0238
-    float cx = x87_to_f32(math, x87_cos(math, x87_from_f32(eax)));
-    float cy = x87_to_f32(math, x87_cos(math, x87_from_f32(eay)));
+    const bool nearest = math.round == X87_ROUND_NEAREST && VxUseHardwareRounding();
+    float sx, cx, sy, cy;
+    VxStoredSinCos(math, nearest, eax, sx, cx);
+    VxStoredSinCos(math, nearest, eay, sy, cy);
     x87_float80_t cz = x87_cos(math, x87_from_f32(eaz));
-    float sx = x87_to_f32(math, x87_sin(math, x87_from_f32(eax)));
-    float sy = x87_to_f32(math, x87_sin(math, x87_from_f32(eay)));
     float sz = x87_to_f32(math, x87_sin(math, x87_from_f32(eaz)));
-    auto small = [&](float a) {
-        const x87_rel_t r = x87_compare(x87_abs(x87_from_f32(a)), eps);
-        return r == X87_LESS || r == X87_EQUAL;   // test ah,0x41; jp
-    };
-    if (small(eax)) { cx = 1.0f; sx = 0.0f; }
-    if (small(eay)) { cy = 1.0f; sy = 0.0f; }
-    if (small(eaz)) { cz = x87_from_f32(1.0f); sz = 0.0f; }
+    if (VxIsSmallEulerAngle(eax, eps)) { cx = 1.0f; sx = 0.0f; }
+    if (VxIsSmallEulerAngle(eay, eps)) { cy = 1.0f; sy = 0.0f; }
+    if (VxIsSmallEulerAngle(eaz, eps)) { cz = x87_from_f32(1.0f); sz = 0.0f; }
     const float t24 = x87_to_f32(math, x87_mul(math, x87_from_f32(cx), cz));
     const float t28 = x87_to_f32(math, x87_mul(math, x87_from_f32(sz), x87_from_f32(cx)));
     const float t14 = x87_to_f32(math, x87_mul(math, x87_from_f32(sx), cz));

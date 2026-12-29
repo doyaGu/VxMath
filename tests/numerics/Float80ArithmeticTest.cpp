@@ -16,6 +16,23 @@ struct RestoreControl {
     }
 };
 
+TEST(Float80Arithmetic, EulerRetainsThirdCosineInRegister) {
+    RestoreControl restore;
+    const XWORD precision[] = {0x007f, 0x027f, 0x037f};
+    for (int i = 0; i < 3; ++i) {
+        VxSetFPUControlWord(precision[i]);
+        VxMatrix matrix;
+        // The Win32 result changes to 0x3e86e156 if cos(z) is stored early.
+        Vx3DMatrixFromEulerAngles(matrix, 0.785398185f, 1598.2854f, -1.9525044f);
+        uint32_t bits;
+        memcpy(&bits, &matrix[0][0], sizeof(bits));
+        EXPECT_EQ(0x3e86e157u, bits) << precision[i];
+        Vx3DMatrixFromEulerAngles(matrix, 1.57079637f, -570.1990356f, 2.41575551f);
+        memcpy(&bits, &matrix[2][2], sizeof(bits));
+        EXPECT_EQ(0x2bbe989cu, bits) << precision[i];
+    }
+}
+
 TEST(Float80Arithmetic, PrecisionAndBinary32StoresRemainSeparate) {
     const VxFloatPrecision precisions[] = {VXFLOAT_PRECISION_24, VXFLOAT_PRECISION_53, VXFLOAT_PRECISION_64};
     for (VxFloatPrecision precision : precisions) {
