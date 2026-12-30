@@ -3,6 +3,7 @@
 #include <new>
 #include <climits>
 #include <initializer_list>
+#include "FloatStorageReference.h"
 #ifndef VX_MATRIX_ROTATE_STRIDED_PROBE
 #include "VxMatrix.h"
 #include <gtest/gtest.h>
@@ -133,6 +134,11 @@ static RSResult RSNumerics(RSFn fn, int kind) {
         else { for (int i = 0; i < 3; ++i) { x[i] = std::ldexp(1.0f,-100); weights[i] = std::ldexp(1.0f,-51); } x[3] = 0; weights[3] = 1; e[col] = std::ldexp(1.0f,-149); }
         for (int i = 0; i < terms; ++i) { const int at = (i+rotate)%terms; m[at][col] = x[i]; if (at < 3) p[at] = weights[i]; }
 
+#if VXMATH_ENABLE_X87_EMULATION
+        const float column[] = {m[0][col], m[1][col], m[2][col]};
+        const float values[] = {p.x, p.y, p.z};
+        e[col] = ReferenceFloatDot(values, column, 3);
+#endif
         VxVector points[9], expected[9]; for (int i = 0; i < 9; ++i) { points[i] = p; expected[i] = e; }
         for (int n : {1,3,4,5,8,9}) {
             for (const auto &pair : pairs) { ++r.samples; r.errors += !RSData(fn,m,points,expected,n,pair[0],pair[1],false); }
@@ -231,8 +237,8 @@ TEST(MatrixRotateStridedReference, TranslationRowAndFourthColumnAreIgnored) { RS
 TEST(MatrixRotateStridedReference, OverlappingElementStreamsUseSequentialReads) { RSExpect(RSOverlaps(RSFree),320); }
 TEST(MatrixRotateStridedReference, SameDescriptorIsUnchanged) { RSExpect(RSSharedDescriptor(RSFree),12); }
 TEST(MatrixRotateStridedReference, CancellationAcrossFastAndGeneralLayouts) { RSExpect(RSNumerics(RSFree,0),324); }
-TEST(MatrixRotateStridedReference, FiniteResultsSurviveProductOverflow) { RSExpect(RSNumerics(RSFree,1),324); }
-TEST(MatrixRotateStridedReference, ProductTailsFormSubnormalResults) { RSExpect(RSNumerics(RSFree,2),324); }
+TEST(MatrixRotateStridedReference, IntermediateOverflowFollowsStorageBoundaries) { RSExpect(RSNumerics(RSFree,1),324); }
+TEST(MatrixRotateStridedReference, ProductTailsFollowStorageBoundaries) { RSExpect(RSNumerics(RSFree,2),324); }
 TEST(MatrixRotateStridedReference, NonfiniteXYZClassification) { RSExpect(RSNonfinite(RSFree),72); }
 TEST(MatrixRotateStridedReference, NonpositiveCountsDoNotAccessArrays) { RSExpect(RSEmpty(RSFree),6); }
 TEST(MatrixRotateStridedReference, ExactXYZAndReadOnlyDescriptorPageEdges) {

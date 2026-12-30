@@ -3,6 +3,7 @@
 #include <new>
 #include <climits>
 #include <initializer_list>
+#include "FloatStorageReference.h"
 #ifndef VX_MATRIX_VECTOR4_STRIDED_PROBE
 #include "VxMatrix.h"
 #include <gtest/gtest.h>
@@ -150,6 +151,11 @@ static QSResult QSNumerics(QSFn fn, int kind) {
         else { for (int i = 0; i < 3; ++i) { x[i] = std::ldexp(1.0f,-100); weights[i] = std::ldexp(1.0f,-51); } x[3] = 0; weights[3] = 1; e[col] = std::ldexp(1.0f,-149); }
         for (int i = 0; i < terms; ++i) { const int at = (i+rotate)%terms; m[at][col] = x[i]; if (at < 3) p[at] = weights[i]; }
         if (terms == 3) m[3][col] = x[3];
+#if VXMATH_ENABLE_X87_EMULATION
+        const float column[] = {m[0][col], m[3][col], m[1][col], m[2][col]};
+        const float values[] = {p.x, 1.0f, p.y, p.z};
+        e[col] = ReferenceFloatDot(values, column, 4);
+#endif
         VxVector points[9]; VxVector4 expected[9]; for (int i = 0; i < 9; ++i) { points[i] = p; expected[i] = e; }
         for (int n : {1,3,4,5,8,9}) {
             for (const auto &pair : pairs) { ++r.samples; r.errors += !QSData(fn,m,points,expected,n,pair[0],pair[1],false); }
@@ -224,8 +230,8 @@ TEST(MatrixVector4StridedReference, InputFourthComponentIsIgnored) { QSExpect(QS
 TEST(MatrixVector4StridedReference, OverlappingElementStreamsUseSequentialReads) { QSExpect(QSOverlaps(QSFree),320); }
 TEST(MatrixVector4StridedReference, SameDescriptorIsUnchanged) { QSExpect(QSSharedDescriptor(QSFree),12); }
 TEST(MatrixVector4StridedReference, CancellationAcrossFastAndGeneralLayouts) { QSExpect(QSNumerics(QSFree,0),576); }
-TEST(MatrixVector4StridedReference, FiniteResultsSurviveProductOverflow) { QSExpect(QSNumerics(QSFree,1),432); }
-TEST(MatrixVector4StridedReference, ProductTailsFormSubnormalResults) { QSExpect(QSNumerics(QSFree,2),432); }
+TEST(MatrixVector4StridedReference, IntermediateOverflowFollowsStorageBoundaries) { QSExpect(QSNumerics(QSFree,1),432); }
+TEST(MatrixVector4StridedReference, ProductTailsFollowStorageBoundaries) { QSExpect(QSNumerics(QSFree,2),432); }
 TEST(MatrixVector4StridedReference, NonfiniteXYZClassification) { QSExpect(QSNonfinite(QSFree),96); }
 TEST(MatrixVector4StridedReference, NonpositiveCountsDoNotAccessArrays) { QSExpect(QSEmpty(QSFree),6); }
 TEST(MatrixVector4StridedReference, ExactXYZInputAndXYZWOutputPageEdges) {

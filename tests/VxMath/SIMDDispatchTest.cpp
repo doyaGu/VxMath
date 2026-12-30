@@ -7,6 +7,7 @@
 #include <random>
 
 #include "VxMath.h"
+#include "FloatStorageReference.h"
 
 #if defined(VX_SIMD_USE_SIMDE)
 static constexpr float kDispatchTightTolerance = 4.0e-6f;
@@ -597,7 +598,15 @@ TEST(SIMDDispatchTest, MultiplyMatrixVectorManyMatchesScalarWithStrideAndTail) {
     for (int i = 0; i < kCount; ++i) {
         input[i].v = VxVector(static_cast<float>(i) * 0.5f, static_cast<float>(i - 3), static_cast<float>(2 * i + 1));
         input[i].pad = output[i].pad = expected[i].pad = -777.0f;
+#if VXMATH_ENABLE_X87_EMULATION
+        const float weights[] = {input[i].v.x, input[i].v.y, 1.0f, input[i].v.z};
+        for (int c = 0; c < 3; ++c) {
+            const float column[] = {mat[0][c], mat[1][c], mat[3][c], mat[2][c]};
+            expected[i].v[c] = ReferenceFloatDot(weights, column, 4);
+        }
+#else
         expected[i].v = MultiplyVec3Scalar(mat, input[i].v);
+#endif
     }
 
     Vx3DMultiplyMatrixVectorMany(
@@ -609,9 +618,9 @@ TEST(SIMDDispatchTest, MultiplyMatrixVectorManyMatchesScalarWithStrideAndTail) {
     );
 
     for (int i = 0; i < kCount; ++i) {
-        EXPECT_NEAR(output[i].v.x, expected[i].v.x, 1.0e-6f);
-        EXPECT_NEAR(output[i].v.y, expected[i].v.y, kDispatchTightTolerance);
-        EXPECT_NEAR(output[i].v.z, expected[i].v.z, 1.0e-6f);
+        EXPECT_EQ(expected[i].v.x, output[i].v.x);
+        EXPECT_EQ(expected[i].v.y, output[i].v.y);
+        EXPECT_EQ(expected[i].v.z, output[i].v.z);
         EXPECT_FLOAT_EQ(output[i].pad, -777.0f);
     }
 }

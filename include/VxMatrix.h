@@ -43,7 +43,11 @@ inline void Vx3DMultiplyMatrixVector(VxVector *ResultVector, const VxMatrix &Mat
  *          Each element is read and written before advancing, including exact in-place or overlapping records.
  *          The matrix must remain separate from the output records. Nonpositive count performs no access.
  */
+#if VXMATH_ENABLE_X87_EMULATION
+VX_EXPORT void Vx3DMultiplyMatrixVectorMany(VxVector *ResultVectors, const VxMatrix &Mat, const VxVector *Vectors, int count, int stride);
+#else
 inline void Vx3DMultiplyMatrixVectorMany(VxVector *ResultVectors, const VxMatrix &Mat, const VxVector *Vectors, int count, int stride);
+#endif
 
 /**
  * @brief Transforms a 4D vector by a matrix.
@@ -91,7 +95,11 @@ inline void Vx3DRotateVector(VxVector *ResultVector, const VxMatrix &Mat, const 
  *          Each element is read and written before advancing; writes are visible to later reads.
  *          The matrix must remain separate from output records. Nonpositive count performs no access.
  */
+#if VXMATH_ENABLE_X87_EMULATION
+VX_EXPORT void Vx3DRotateVectorMany(VxVector *ResultVector, const VxMatrix &Mat, const VxVector *Vector, int count, int stride);
+#else
 inline void Vx3DRotateVectorMany(VxVector *ResultVector, const VxMatrix &Mat, const VxVector *Vector, int count, int stride);
+#endif
 
 /**
  * @brief Multiplies two affine 3D transformation matrices.
@@ -218,7 +226,11 @@ inline void Vx3DInterpolateMatrixNoScale(float step, VxMatrix &Res, const VxMatr
  *          Each item is read and written before advancing. The matrix and descriptors must remain separate from output records.
  *          Nonpositive count performs no access.
  */
+#if VXMATH_ENABLE_X87_EMULATION
+VX_EXPORT void Vx3DMultiplyMatrixVectorStrided(VxStridedData *Dest, VxStridedData *Src, const VxMatrix &Mat, int count);
+#else
 inline void Vx3DMultiplyMatrixVectorStrided(VxStridedData *Dest, VxStridedData *Src, const VxMatrix &Mat, int count);
+#endif
 
 /**
  * @brief Transforms strided 3D points to complete 4D results, using implicit w=1.
@@ -231,7 +243,11 @@ inline void Vx3DMultiplyMatrixVectorStrided(VxStridedData *Dest, VxStridedData *
  *          Each point is read and written before advancing. In-place use requires VxVector4 record storage.
  *          The matrix and descriptors must remain separate from output records. Nonpositive count performs no access.
  */
+#if VXMATH_ENABLE_X87_EMULATION
+VX_EXPORT void Vx3DMultiplyMatrixVector4Strided(VxStridedData *Dest, VxStridedData *Src, const VxMatrix &Mat, int count);
+#else
 inline void Vx3DMultiplyMatrixVector4Strided(VxStridedData *Dest, VxStridedData *Src, const VxMatrix &Mat, int count);
+#endif
 
 /**
  * @brief Rotates an array of vectors with a specific stride by a matrix.
@@ -244,7 +260,11 @@ inline void Vx3DMultiplyMatrixVector4Strided(VxStridedData *Dest, VxStridedData 
  *          Each vector is read and written before advancing. Matrix and descriptors must remain separate from output.
  *          Nonpositive count performs no access.
  */
+#if VXMATH_ENABLE_X87_EMULATION
+VX_EXPORT void Vx3DRotateVectorStrided(VxStridedData *Dest, VxStridedData *Src, const VxMatrix &Mat, int count);
+#else
 inline void Vx3DRotateVectorStrided(VxStridedData *Dest, VxStridedData *Src, const VxMatrix &Mat, int count);
+#endif
 
 /**
  * @brief Computes the transpose of a 4x4 matrix.

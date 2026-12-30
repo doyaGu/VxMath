@@ -495,6 +495,7 @@ inline void VxQuaternion::ToEulerAngles(float *eax, float *eay, float *eaz) cons
 
 // ---------- Batch matrix-vector transforms ----------
 
+#if !VXMATH_ENABLE_X87_EMULATION
 inline void Vx3DMultiplyMatrixVectorMany(VxVector *ResultVectors, const VxMatrix &Mat, const VxVector *Vectors, int count, int stride) {
 #if defined(VX_SIMD_SSE)
     VxSIMDMultiplyMatrixVectorMany(ResultVectors, &Mat, Vectors, count, stride);
@@ -604,6 +605,7 @@ inline void Vx3DRotateVectorStrided(VxStridedData *Dest, VxStridedData *Src, con
     }
 #endif
 }
+#endif
 
 // ---------- Matrix rotation / Euler builders ----------
 
@@ -1353,6 +1355,33 @@ VX_SIMD_INLINE void VxSIMDRotateVectorM(VxVector *result, const VxMatrix *mat, c
     VxSIMDStoreFloat3(&result->x, _mm_movelh_ps(parts[0], parts[1]));
 }
 
+#if VXMATH_ENABLE_X87_EMULATION
+VX_SIMD_INLINE void VxSIMDMultiplyMatrixVectorMany(VxVector *resultVectors, const VxMatrix *mat, const VxVector *vectors, int count, int stride) noexcept {
+    Vx3DMultiplyMatrixVectorMany(resultVectors, *mat, vectors, count, stride);
+}
+
+VX_SIMD_INLINE void VxSIMDRotateVectorMany(VxVector *resultVectors, const VxMatrix *mat, const VxVector *vectors, int count, int stride) noexcept {
+    Vx3DRotateVectorMany(resultVectors, *mat, vectors, count, stride);
+}
+
+VX_SIMD_INLINE void VxSIMDMultiplyMatrixVectorStrided(VxStridedData *dest, const VxStridedData *src, const VxMatrix *mat, int count) noexcept {
+    if (count <= 0 || !src) return;
+    VxStridedData input = *src;
+    Vx3DMultiplyMatrixVectorStrided(dest, &input, *mat, count);
+}
+
+VX_SIMD_INLINE void VxSIMDMultiplyMatrixVector4Strided(VxStridedData *dest, const VxStridedData *src, const VxMatrix *mat, int count) noexcept {
+    if (count <= 0 || !src) return;
+    VxStridedData input = *src;
+    Vx3DMultiplyMatrixVector4Strided(dest, &input, *mat, count);
+}
+
+VX_SIMD_INLINE void VxSIMDRotateVectorStrided(VxStridedData *dest, const VxStridedData *src, const VxMatrix *mat, int count) noexcept {
+    if (count <= 0 || !src) return;
+    VxStridedData input = *src;
+    Vx3DRotateVectorStrided(dest, &input, *mat, count);
+}
+#else
 VX_SIMD_INLINE void VxSIMDMultiplyMatrixVectorMany(VxVector *resultVectors, const VxMatrix *mat, const VxVector *vectors, int count, int stride) noexcept {
     if (count <= 0) return;
     const __m128d rows[4][2] = {
@@ -1505,6 +1534,7 @@ VX_SIMD_INLINE void VxSIMDRotateVectorStrided(VxStridedData *dest, const VxStrid
         dstPtr += destStride;
     }
 }
+#endif
 
 #endif // VX_SIMD_SSE
 

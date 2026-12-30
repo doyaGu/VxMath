@@ -3,6 +3,7 @@
 #include <new>
 #include <climits>
 #include <initializer_list>
+#include "FloatStorageReference.h"
 #ifndef VX_MATRIX_ROTATE_MANY_PROBE
 #include "VxMatrix.h"
 #include <gtest/gtest.h>
@@ -124,6 +125,11 @@ static RBResult RBNumerics(RBFn fn, int kind) {
         else if (kind == 1) { x[0] = std::ldexp(1.0f,100); x[1] = -x[0]; x[2] = x[0]; weights[0] = weights[1] = std::ldexp(1.0f,40); weights[2] = std::ldexp(1.0f,20); e[col] = std::ldexp(1.0f,120); }
         else { for (int i = 0; i < 3; ++i) { x[i] = std::ldexp(1.0f,-100); weights[i] = std::ldexp(1.0f,-51); } e[col] = std::ldexp(1.0f,-149); }
         for (int i = 0; i < 3; ++i) { const int at = (i+rotate)%3; m[at][col] = x[i]; p[at] = weights[i]; }
+#if VXMATH_ENABLE_X87_EMULATION
+        const float column[] = {m[0][col], m[1][col], m[2][col]};
+        const float values[] = {p.x, p.y, p.z};
+        e[col] = ReferenceFloatDot(values, column, 3);
+#endif
         VxVector points[9], expected[9]; for (int i = 0; i < 9; ++i) { points[i] = p; expected[i] = e; }
         for (int n : {1,3,4,5,8,9}) for (int stride : {12,20,-20}) for (bool alias : {false,true}) { ++r.samples; r.errors += !RBData(fn,m,points,expected,n,stride,alias); }
     }
@@ -215,8 +221,8 @@ TEST(MatrixRotateManyReference, AllFieldsAndRecordPadding) { RBExpect(RBFields(R
 TEST(MatrixRotateManyReference, TranslationAndFourthColumnAreIgnored) { RBExpect(RBIgnored(RBFree),112); }
 TEST(MatrixRotateManyReference, ElementOverlapUsesForwardSequentialReads) { RBExpect(RBOverlaps(RBFree),80); }
 TEST(MatrixRotateManyReference, CancellationAcrossBatchAndTail) { RBExpect(RBNumerics(RBFree,0),324); }
-TEST(MatrixRotateManyReference, FiniteResultsSurviveProductOverflow) { RBExpect(RBNumerics(RBFree,1),324); }
-TEST(MatrixRotateManyReference, ProductTailsFormSubnormalResults) { RBExpect(RBNumerics(RBFree,2),324); }
+TEST(MatrixRotateManyReference, IntermediateOverflowFollowsStorageBoundaries) { RBExpect(RBNumerics(RBFree,1),324); }
+TEST(MatrixRotateManyReference, ProductTailsFollowStorageBoundaries) { RBExpect(RBNumerics(RBFree,2),324); }
 TEST(MatrixRotateManyReference, NonfiniteXYZClassification) { RBExpect(RBNonfinite(RBFree),36); }
 TEST(MatrixRotateManyReference, NonpositiveCountsDoNotAccessArrays) { RBExpect(RBEmpty(RBFree),6); }
 TEST(MatrixRotateManyReference, ExactXYZWidthsAtProtectedPageEdges) {

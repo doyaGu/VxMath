@@ -354,8 +354,10 @@ TEST(Float80Arithmetic, ThreeComponentTransformsIgnoreSignalingNaNsOutsideXYZ) {
     ASSERT_EQ(0, feholdexcept(&saved));
 #endif
     Vx3DMultiplyMatrixVector(&point, matrix, &point);
+    Vx3DMultiplyMatrixVectorMany(&point, matrix, &point, 1, sizeof(point));
     memcpy(&matrix[3][0], &signaling, sizeof(signaling));
     Vx3DRotateVector(&direction, matrix, &direction);
+    Vx3DRotateVectorMany(&direction, matrix, &direction, 1, sizeof(direction));
 #ifdef FE_INVALID
     const int invalid = fetestexcept(FE_INVALID);
     EXPECT_EQ(0, fesetenv(&saved));
@@ -364,6 +366,62 @@ TEST(Float80Arithmetic, ThreeComponentTransformsIgnoreSignalingNaNsOutsideXYZ) {
     for (int i = 0; i < 3; ++i) {
         EXPECT_EQ(float(i + 1), point[i]);
         EXPECT_EQ(float(i + 1), direction[i]);
+    }
+}
+
+// Recorded with the original Win32 SSE exports. The XYZ batch adds
+// translation after Y, the XYZW batch after X, and the single point last.
+static void CheckBatchTransforms() {
+    const float large = 1073741824.0f;
+    VxMatrix m;
+    m[0].Set(large, large, -0.0f, large);
+    m[1].Set(1, -large, -0.0f, -large);
+    m[2].Set(-large, 1, -0.0f, 1);
+    m[3].Set(1, 1, 0, 1);
+    const VxVector inputs[] = {VxVector(1, 1, 1), VxVector(1, 1, 1)};
+    VxVector points[2], directions[2];
+    VxVector4 output[2];
+    VxVector single;
+    Vx3DMultiplyMatrixVector(&single, m, inputs);
+    EXPECT_EQ(1.0f, single.x);
+    Vx3DMultiplyMatrixVectorMany(points, m, inputs, 2, sizeof(VxVector));
+    Vx3DRotateVectorMany(directions, m, inputs, 2, sizeof(VxVector));
+    VxStridedData src(points, sizeof(VxVector)), dst(output, sizeof(VxVector4));
+    for (int i = 0; i < 2; ++i) {
+        EXPECT_EQ(0u, FloatBits(points[i].x));
+        EXPECT_EQ(2.0f, points[i].y);
+        EXPECT_EQ(0u, FloatBits(points[i].z));
+        EXPECT_EQ(0u, FloatBits(directions[i].x));
+        EXPECT_EQ(1.0f, directions[i].y);
+        EXPECT_EQ(0x80000000u, FloatBits(directions[i].z));
+        points[i] = inputs[i];
+    }
+    Vx3DMultiplyMatrixVector4Strided(&dst, &src, m, 2);
+    for (int i = 0; i < 2; ++i) {
+        EXPECT_EQ(0u, FloatBits(output[i].x));
+        EXPECT_EQ(1.0f, output[i].y);
+        EXPECT_EQ(0u, FloatBits(output[i].z));
+        EXPECT_EQ(1.0f, output[i].w);
+    }
+
+    const uint32_t bits[] = {0x80000001u, 0x71800000u, 0x20000000u, 0x1e000000u};
+    float f[4];
+    memcpy(f, bits, sizeof(f));
+    m.Clear();
+    m[0].Set(f[0], 0, 0, f[0]);
+    m[1].Set(0, f[2], 0, 0);
+    m[2].Set(0, 0, f[1], 0);
+    points[0].Set(f[1], f[3], f[0]);
+    Vx3DMultiplyMatrixVector4Strided(&dst, &src, m, 1);
+    EXPECT_EQ(0xa7000000u, FloatBits(output[0].w));
+    VxStridedData rotated(directions, sizeof(VxVector));
+    Vx3DRotateVectorStrided(&rotated, &src, m, 1);
+    Vx3DMultiplyMatrixVectorStrided(&src, &src, m, 1);
+    const uint32_t expected[] = {0xa7000000u, 0x00080000u, 0xa7000000u};
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_EQ(expected[i], FloatBits(points[0][i]));
+        EXPECT_EQ(expected[i], FloatBits(directions[0][i]));
+        EXPECT_EQ(expected[i], FloatBits(output[0][i]));
     }
 }
 
@@ -377,6 +435,18 @@ static void CheckTransformNaNs() {
     m[2].Set(nan[2], nan[2], 0, nan[2]);
     m[3].Set(nan[3], nan[3], 0, nan[3]);
     VxVector in(2, 2, 1), point, direction;
+    VxVector4 full;
+    VxStridedData src(&in, sizeof(in)), dst(&full, sizeof(full));
+    Vx3DMultiplyMatrixVector4Strided(&dst, &src, m, 1);
+    EXPECT_EQ(bits[0], FloatBits(full.x));
+    EXPECT_EQ(bits[3], FloatBits(full.y));
+    EXPECT_EQ(0xffc00000u, FloatBits(full.z));
+    EXPECT_EQ(bits[3], FloatBits(full.w));
+    Vx3DMultiplyMatrixVectorMany(&point, m, &in, 1, sizeof(in));
+    Vx3DRotateVectorMany(&direction, m, &in, 1, sizeof(in));
+    EXPECT_EQ(bits[1], FloatBits(point.y));
+    EXPECT_EQ(0xffc00000u, FloatBits(point.z));
+    EXPECT_EQ(0xffc00000u, FloatBits(direction.z));
     Vx3DMultiplyMatrixVector(&point, m, &in);
     Vx3DRotateVector(&direction, m, &in);
     EXPECT_EQ(0xffc00000u, FloatBits(point.z));
@@ -392,13 +462,15 @@ static void CheckTransformNaNs() {
     EXPECT_EQ(0xffc00000u, FloatBits(result[1][2]));
 
     // With two NaNs in a product the single transform selects the
-    // matrix operand. Matrix products select the input.
+    // matrix operand. Batches and matrix products select the input.
     memcpy(&in.x, bits + 2, sizeof(float));
     memcpy(&right[0][0], bits + 2, sizeof(float));
     Vx3DMultiplyMatrix(result, m, right);
     EXPECT_EQ(0x7fc33333u, FloatBits(result[0][0]));
     Vx3DMultiplyMatrixVector(&point, m, &in);
     EXPECT_EQ(bits[0], FloatBits(point.x));
+    Vx3DMultiplyMatrixVectorMany(&in, m, &in, 1, sizeof(in));
+    EXPECT_EQ(0x7fc33333u, FloatBits(in.x));
 }
 
 static void CheckPointTransformRounding() {
@@ -532,6 +604,7 @@ static void CheckUnderflowAtEveryPrecision() {
             SCOPED_TRACE(word);
             VxSetFPUControlWord(word);
             CheckGradualUnderflow();
+            CheckBatchTransforms();
             CheckTransformNaNs();
             EXPECT_EQ(word, VxGetFPUControlWord() & 0x0f7f);
         }

@@ -134,10 +134,10 @@ static SBResult SBNumerics(SBFn fn, int kind) {
         else { for (int i = 0; i < 3; ++i) { x[i] = std::ldexp(1.0f,-100); weights[i] = std::ldexp(1.0f,-51); } x[3] = 0; weights[3] = 1; e[col] = std::ldexp(1.0f,-149); }
         for (int i = 0; i < terms; ++i) { const int at = (i+rotate)%terms; m[at][col] = x[i]; if (at < 3) p[at] = weights[i]; }
         if (terms == 3) m[3][col] = x[3];
-#if VXMATH_ENABLE_X87_EMULATION && !defined(VX_SIMD_SSE)
-        const float column[] = {m[0][col], m[1][col], m[2][col], m[3][col]};
-        const float values[] = {p.x, p.y, p.z, 1};
-        e[col] = ReferenceFloatDot(column, values, 4);
+#if VXMATH_ENABLE_X87_EMULATION
+        const float column[] = {m[0][col], m[1][col], m[3][col], m[2][col]};
+        const float values[] = {p.x, p.y, 1.0f, p.z};
+        e[col] = ReferenceFloatDot(values, column, 4);
 #endif
         VxVector points[9], expected[9]; for (int i = 0; i < 9; ++i) { points[i] = p; expected[i] = e; }
         for (int n : {1,3,4,5,8,9}) {

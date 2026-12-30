@@ -7,6 +7,7 @@
 #include <libx87/x87.h>
 #include <float.h>
 #include <math.h>
+#include <stddef.h>
 #include <string.h>
 
 // The original SIMD instructions round to nearest independently of the x87
@@ -183,7 +184,7 @@ VxVector Vx3DCrossProduct(const VxVector &a, const VxVector &b) {
 // Bias that unsigned range by INT32_MIN for the SSE2 signed comparison.
 static inline __m128i VxProductMask(__m128 value) {
     const __m128i bits = _mm_castps_si128(value);
-    const __m128i key = _mm_add_epi32(_mm_add_epi32(bits, bits), _mm_set1_epi32(INT32_MAX));
+    const __m128i key = _mm_add_epi32(_mm_slli_epi32(bits, 1), _mm_set1_epi32(INT32_MAX));
     const int limit = INT32_MIN + 2 * (int)VxProductMinimum - 2;
     return _mm_cmpgt_epi32(key, _mm_set1_epi32(limit));
 }
@@ -274,11 +275,15 @@ void Vx3DMultiplyMatrix(VxMatrix &result, const VxMatrix &a, const VxMatrix &b) 
 }
 
 #if defined(VX_SIMD_SSE)
-static inline bool VxTransformOperands(const VxMatrix &m, const VxVector &v, bool translate) {
+static inline __m128i VxProductMask(const VxVector &v) {
     // Load the three coordinates without reading beyond the vector.
     const __m128 yz = _mm_castsi128_ps(_mm_loadl_epi64(reinterpret_cast<const __m128i *>(&v.y)));
     const __m128 yzx = _mm_movelh_ps(yz, _mm_set_ss(v.x));
-    const __m128i mask = _mm_and_si128(VxProductMask(m, translate), VxProductMask(yzx));
+    return VxProductMask(yzx);
+}
+
+static inline bool VxTransformOperands(const VxMatrix &m, const VxVector &v, bool translate) {
+    const __m128i mask = _mm_and_si128(VxProductMask(m, translate), VxProductMask(v));
     return (_mm_movemask_ps(_mm_castsi128_ps(mask)) & 7) == 7;
 }
 
@@ -327,6 +332,118 @@ void Vx3DRotateVector(VxVector *out, const VxMatrix &m, const VxVector *in) {
 
 void Vx3DMultiplyMatrixVector(VxVector *out, const VxMatrix &m, const VxVector *in) {
     VxTransformVector(out, m, in, true);
+}
+
+// The original batches multiply the vector first. Translation is added
+// after Y for XYZ and after X for XYZW. The last term is always Z.
+template <bool translate, int columns>
+static void VxTransformBatchElement(char *dst, const VxMatrix &m, const VxVector &v) {
+    float result[columns];
+    for (int c = 0; c < columns; ++c) {
+        const float x = x87_multiply_float(v.x, m[0][c]);
+        const float y = x87_multiply_float(v.y, m[1][c]);
+        const float z = x87_multiply_float(v.z, m[2][c]);
+        float sum = x87_add_float(columns == 4 ? x87_add_float(x, m[3][c]) : x, y);
+        if (translate && columns == 3)
+            sum = x87_add_float(sum, m[3][c]);
+        result[c] = x87_add_float(sum, z);
+    }
+    memcpy(dst, result, sizeof(result));
+}
+
+template <bool translate, int columns>
+static void VxTransformBatch(char *dst, const VxMatrix &m, const char *src, int count,
+                             ptrdiff_t dstStride, ptrdiff_t srcStride) {
+    if (count <= 0) return;
+    VxProductMode mode = VxGetProductMode();
+#if defined(VX_SIMD_SSE)
+    const int mask = (1 << columns) - 1;
+    if (mode == VX_PRODUCT_BOUNDED && (_mm_movemask_ps(_mm_castsi128_ps(VxProductMask(m, translate))) & mask) != mask)
+        mode = VX_PRODUCT_SOFTWARE;
+    const __m128 a = columns == 4 ? _mm_loadu_ps(m[0]) : VxTransformRow(m[0]);
+    const __m128 b = columns == 4 ? _mm_loadu_ps(m[1]) : VxTransformRow(m[1]);
+    const __m128 c = columns == 4 ? _mm_loadu_ps(m[2]) : VxTransformRow(m[2]);
+    const __m128 t = !translate ? _mm_setzero_ps() : (columns == 4 ? _mm_loadu_ps(m[3]) : VxTransformRow(m[3]));
+#else
+    if (mode == VX_PRODUCT_BOUNDED) {
+        for (int r = 0; r < (translate ? 4 : 3); ++r)
+            for (int c = 0; c < columns; ++c)
+                if (!VxProductOperand(m[r][c]))
+                    mode = VX_PRODUCT_SOFTWARE;
+    }
+#endif
+    for (;;) {
+        const VxVector &v = *reinterpret_cast<const VxVector *>(src);
+#if defined(VX_SIMD_SSE)
+        bool hardware = mode == VX_PRODUCT_HARDWARE ||
+                        (mode == VX_PRODUCT_BOUNDED && _mm_movemask_ps(_mm_castsi128_ps(VxProductMask(v))) == 15);
+        if (hardware) {
+            const __m128 x = _mm_mul_ps(_mm_set1_ps(v.x), a);
+            const __m128 y = _mm_mul_ps(_mm_set1_ps(v.y), b);
+            const __m128 z = _mm_mul_ps(_mm_set1_ps(v.z), c);
+            __m128 sum = _mm_add_ps(columns == 4 ? _mm_add_ps(x, t) : x, y);
+            if (translate && columns == 3)
+                sum = _mm_add_ps(sum, t);
+            sum = _mm_add_ps(sum, z);
+            hardware = !_mm_movemask_ps(_mm_cmpunord_ps(sum, sum));
+            if (hardware) {
+                if (columns == 4)
+                    VxSIMDStoreFloat4(reinterpret_cast<float *>(dst), sum);
+                else
+                    VxSIMDStoreFloat3(reinterpret_cast<float *>(dst), sum);
+            }
+        }
+#else
+        bool hardware = mode == VX_PRODUCT_HARDWARE || (mode == VX_PRODUCT_BOUNDED && VxProductOperands(v));
+        if (hardware) {
+            float result[columns];
+            for (int c = 0; c < columns; ++c) {
+                const float x = v.x * m[0][c], y = v.y * m[1][c], z = v.z * m[2][c];
+                float sum = (columns == 4 ? x + m[3][c] : x) + y;
+                if (translate && columns == 3)
+                    sum += m[3][c];
+                result[c] = sum + z;
+                if (VxFloatMagnitudeBits(result[c]) > 0x7f800000u)
+                    hardware = false;
+            }
+            if (hardware)
+                memcpy(dst, result, sizeof(result));
+        }
+#endif
+        if (!hardware)
+            VxTransformBatchElement<translate, columns>(dst, m, v);
+        if (--count == 0) return;
+        src += srcStride;
+        dst += dstStride;
+    }
+}
+
+void Vx3DMultiplyMatrixVectorMany(VxVector *out, const VxMatrix &m, const VxVector *in, int count, int stride) {
+    VxTransformBatch<true, 3>(reinterpret_cast<char *>(out), m, reinterpret_cast<const char *>(in),
+                              count, stride, stride);
+}
+
+void Vx3DRotateVectorMany(VxVector *out, const VxMatrix &m, const VxVector *in, int count, int stride) {
+    VxTransformBatch<false, 3>(reinterpret_cast<char *>(out), m, reinterpret_cast<const char *>(in),
+                               count, stride, stride);
+}
+
+void Vx3DMultiplyMatrixVectorStrided(VxStridedData *dst, VxStridedData *src, const VxMatrix &m, int count) {
+    if (count <= 0 || !dst || !src || !dst->Ptr || !src->Ptr) return;
+    VxTransformBatch<true, 3>(static_cast<char *>(dst->Ptr), m, static_cast<const char *>(src->Ptr),
+                              count, dst->Stride, src->Stride);
+}
+
+void Vx3DMultiplyMatrixVector4Strided(VxStridedData *dst, VxStridedData *src, const VxMatrix &m, int count) {
+    if (count <= 0 || !dst || !src || !dst->Ptr || !src->Ptr) return;
+    VxTransformBatch<true, 4>(static_cast<char *>(dst->Ptr), m, static_cast<const char *>(src->Ptr),
+                              count, dst->Stride, src->Stride);
+}
+
+void Vx3DRotateVectorStrided(VxStridedData *dst, VxStridedData *src, const VxMatrix &m, int count) {
+    if (count <= 0 || !dst || !src || !dst->Ptr || !src->Ptr) return;
+    VxTransformBatch<false, 3>(static_cast<char *>(dst->Ptr), m, static_cast<const char *>(src->Ptr),
+                               count, dst->Stride, src->Stride);
 }
 
 // Both take exact values, such as the binary64 product of two binary32 ones.
