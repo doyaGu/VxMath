@@ -1,9 +1,9 @@
 #include "VxMatrix.h"
 #include "VxFPUControlWord.h"
 #include "VxScalar.h"
+#include "VxFloatRounding.h"
 #include "VxSIMD.h"
 
-#include <libx87/cert.h>
 #include <libx87/x87.h>
 #include <float.h>
 #include <math.h>
@@ -50,12 +50,6 @@ static inline uint32_t VxFloatMagnitudeBits(float value) {
     uint32_t bits;
     memcpy(&bits, &value, sizeof(bits));
     return bits & 0x7fffffffu;
-}
-
-// The operands are normal or zero and the caller has checked round-to-nearest.
-// Include the rounding of both interval endpoints in the error allowance.
-static inline bool VxRoundsToFloat(double value, double error) {
-    return (float)(value - error) == (float)(value + error);
 }
 
 // At or above 2^-39 every float is a multiple of 2^-62. Products and
@@ -456,14 +450,7 @@ static x87_cert_dd_t VxCertifiedDifference(double first, double second) {
 }
 
 static inline float VxCertifiedStore(bool &certain, const x87_cert_dd_t &value) {
-    // Products of the checked matrix entries stay normal in binary64.
-    // Only the binary32 store can underflow. Retain the sign of exact zero.
-    const double magnitude = fabs(value.hi);
-    const double error = fabs(value.lo) + value.err;
-    if (magnitude == 0.0 && error == 0.0)
-        return (float)value.hi;
-    if (magnitude >= X87_CERT_F32_MIN && magnitude <= X87_CERT_F32_MAX &&
-        (error == 0.0 || VxRoundsToFloat(value.hi, error + 2 * X87_CERT_U53_GUARD * magnitude)))
+    if (VxCanStoreFloat(value.hi, fabs(value.lo) + value.err))
         return (float)value.hi;
     certain = false;
     return 0.0f;

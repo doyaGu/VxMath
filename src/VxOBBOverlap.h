@@ -3,11 +3,11 @@
 
 #include <math.h>
 
-#include <libx87/cert.h>
 #include <libx87/x87.h>
 
 #include "VxOBB.h"
 #include "VxFloat80.h"
+#include "VxFloatRounding.h"
 #include "VxFPUControlWord.h"
 
 static VxFloat80 VxOBBProductSum(VxFloatContext &context, const float *pairs, int count, bool paired = false) {
@@ -58,9 +58,8 @@ static float VxOBBDot3(VxFloatContext &context, bool certified, const VxVector &
     const float pairs[] = {a[first], b[first], a[second], b[second], a[third], b[third]};
     if (certified) {
         const VxOBBSum sum = VxOBBProductSum64(pairs, 3);
-        float stored;
-        if (x87_cert_to_float(sum.Value, sum.Bound, &stored))
-            return stored;
+        if (VxCanStoreFloat(sum.Value, sum.Bound))
+            return (float)sum.Value;
     }
     return VxFloat80StoreFloat(context, VxOBBProductSum(context, pairs, 3));
 }
