@@ -1,6 +1,5 @@
 #include "VxMatrix.h"
 #include "VxFPUControlWord.h"
-#include "VxScalar.h"
 #include "VxFloatRounding.h"
 #include "VxSIMD.h"
 
@@ -696,9 +695,14 @@ static float VxInverseLengthEstimate(float square) {
 }
 
 // Bound the range of the squared length and the normalized components.
-static inline bool VxRotationAxisComponent(float value) {
-    const uint32_t bits = VxFloatMagnitudeBits(value);
-    return !bits || (bits >= 0x39800000u && bits <= 0x45800000u); // 2^-12 to 2^12
+static inline bool VxRotationAxisInRange(const VxVector &axis) {
+    const uint32_t x = VxFloatMagnitudeBits(axis.x);
+    const uint32_t y = VxFloatMagnitudeBits(axis.y);
+    const uint32_t z = VxFloatMagnitudeBits(axis.z);
+    // Each nonzero component must be in [2^-12, 2^12].
+    const uint32_t lower = 0x39800000u, upper = 0x45800000u;
+    return (x | y | z) && (!x || x - lower <= upper - lower) &&
+           (!y || y - lower <= upper - lower) && (!z || z - lower <= upper - lower);
 }
 
 // Binary32 products fit in binary64. Bound the three diagonal entries
@@ -758,18 +762,47 @@ static VxVector VxRotationAxis(const VxVector &axis, bool useHardware) {
                     x87_multiply_float(axis.z, inverse));
 }
 
+static X87_CERT_COLD_NOINLINE void VxRotationMatrixExtended(VxMatrix &matrix, const VxVector &unit,
+                                                           float s, float c, x87_ctx_t math) {
+    // Preserve the original register spills, including the asymmetry between
+    // the two uses of zs. Directed rounding also applies to sums of two floats.
+    const x87_float80_t x = x87_from_f32(unit.x), y = x87_from_f32(unit.y), z = x87_from_f32(unit.z);
+    const x87_float80_t xx = x87_mul(math, x, x), yy = x87_mul(math, y, y);
+    const x87_float80_t zz = x87_round_f32(math, x87_mul(math, z, z));
+    const x87_float80_t one = x87_from_f32(1.0f), cosAngle = x87_from_f32(c), sinAngle = x87_from_f32(s);
+    const x87_float80_t t = x87_sub(math, one, cosAngle);
+    const x87_float80_t tf = x87_round_f32(math, t);
+    const x87_float80_t xs = x87_mul(math, sinAngle, x), zs = x87_mul(math, sinAngle, z);
+    const x87_float80_t ys = x87_round_f32(math, x87_mul(math, sinAngle, y));
+    const x87_float80_t xyt = x87_round_f32(math, x87_mul(math, t, x87_mul(math, y, x)));
+    const x87_float80_t xzt = x87_round_f32(math, x87_mul(math, tf, x87_mul(math, z, x)));
+    const x87_float80_t yzt = x87_mul(math, tf, x87_round_f32(math, x87_mul(math, z, y)));
+    const x87_float80_t squares[] = {xx, yy, zz};
+    for (int i = 0; i < 3; ++i) {
+        const x87_float80_t product = x87_mul(math, x87_sub(math, one, squares[i]), cosAngle);
+        matrix[i][i] = x87_to_f32(math, x87_add(math, product, squares[i]));
+        matrix[i][3] = 0.0f;
+    }
+    matrix[0][1] = x87_to_f32(math, x87_sub(math, xyt, x87_round_f32(math, zs)));
+    matrix[0][2] = x87_to_f32(math, x87_add(math, ys, xzt));
+    matrix[1][0] = x87_to_f32(math, x87_add(math, zs, xyt));
+    matrix[1][2] = x87_to_f32(math, x87_sub(math, yzt, xs));
+    matrix[2][0] = x87_to_f32(math, x87_sub(math, xzt, ys));
+    matrix[2][1] = x87_to_f32(math, x87_add(math, xs, yzt));
+    matrix[3].Set(0.0f, 0.0f, 0.0f, 1.0f);
+}
+
 void Vx3DMatrixFromRotation(VxMatrix &matrix, const VxVector &axis, float angle) {
     const x87_ctx_t math = x87_ctx_from_cw(VxGetFPUControlWord());
     const bool hardware = VxUseHardwareRounding();
     const bool nearest = hardware && math.round == X87_ROUND_NEAREST;
-    const bool normal = hardware && VxRotationAxisComponent(axis.x) && VxRotationAxisComponent(axis.y) &&
-                        VxRotationAxisComponent(axis.z) && (axis.x != 0.0f || axis.y != 0.0f || axis.z != 0.0f);
+    const bool normal = hardware && VxRotationAxisInRange(axis);
     const VxVector unit = VxRotationAxis(axis, normal);
     float s, c;
     VxStoredSinCos(math, nearest, angle, s, c);
 
     // For |c| >= 2^-27, 1-c is exact in binary64. This range also keeps
-    // products and off-diagonal differences within the binary32 exponent range.
+    // products and off-diagonal differences within the float exponent range.
     const uint32_t sine = VxFloatMagnitudeBits(s), cosine = VxFloatMagnitudeBits(c);
     if (nearest && normal && (!sine || sine >= 0x32000000u) &&
         (!cosine || (cosine >= 0x32000000u && cosine <= 0x3f800000u))) {
@@ -777,25 +810,5 @@ void Vx3DMatrixFromRotation(VxMatrix &matrix, const VxVector &axis, float angle)
                                      : VxRotationMatrix<double>(matrix, unit, s, c, math))
             return;
     }
-
-    // Preserve the original register spills, including the asymmetry between
-    // the two uses of zs. Directed rounding also applies to sums of two floats.
-    const VxScalarContext fp;
-    const VxScalar x = fp.Load(unit.x), y = fp.Load(unit.y), z = fp.Load(unit.z);
-    const VxScalar xx = x * x, yy = y * y, zz = fp.Load((z * z).ToFloat());
-    const VxScalar one = fp.Load(1.0f), cosAngle = fp.Load(c), sinAngle = fp.Load(s);
-    const VxScalar t = one - cosAngle;
-    const VxScalar tf = fp.Load(t.ToFloat());
-    const VxScalar xs = sinAngle * x, zs = sinAngle * z;
-    const VxScalar ys = fp.Load((sinAngle * y).ToFloat());
-    const VxScalar xyt = fp.Load((t * (y * x)).ToFloat());
-    const VxScalar xzt = fp.Load((tf * (z * x)).ToFloat());
-    const VxScalar yzt = tf * (z * y).ToFloat();
-    const float m00 = ((one - xx) * cosAngle + xx).ToFloat();
-    const float m11 = ((one - yy) * cosAngle + yy).ToFloat();
-    const float m22 = ((one - zz) * cosAngle + zz).ToFloat();
-    matrix[0].Set(m00, (xyt - zs.ToFloat()).ToFloat(), (ys + xzt).ToFloat(), 0.0f);
-    matrix[1].Set((zs + xyt).ToFloat(), m11, (yzt - xs).ToFloat(), 0.0f);
-    matrix[2].Set((xzt - ys).ToFloat(), (xs + yzt).ToFloat(), m22, 0.0f);
-    matrix[3].Set(0.0f, 0.0f, 0.0f, 1.0f);
+    VxRotationMatrixExtended(matrix, unit, s, c, math);
 }
