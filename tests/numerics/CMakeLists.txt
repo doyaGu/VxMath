@@ -23,7 +23,8 @@ function(vx_add_numerical_library target emulate scalar)
     add_library(${target} STATIC "${vx_root}/src/VxVectorMath.cpp" ${vx_environment_sources})
     if (emulate)
         target_sources(${target} PRIVATE "${vx_root}/src/VxFloat80.cpp"
-                "${vx_root}/src/VxFloat80Math.cpp" "${vx_root}/src/VxScalar.cpp")
+                "${vx_root}/src/VxFloat80Math.cpp" "${vx_root}/src/VxScalar.cpp"
+                "${vx_root}/src/VxParameterMath.cpp")
         target_link_libraries(${target} PRIVATE libx87::x87)
     endif ()
     target_include_directories(${target} PUBLIC "${vx_root}/include")

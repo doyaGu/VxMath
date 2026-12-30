@@ -2,6 +2,7 @@
 #include "VxFloat80.h"
 
 #include <libx87/cert.h>
+#include <libx87/x87.h>
 
 #include <cfloat>
 #include <cmath>
@@ -42,33 +43,27 @@ float arithmeticResult(float result, float reg, float mem) {
     return fromBits(std::isnan(mem) ? m | 0x00400000u : 0xffc00000u);
 }
 
-// A binary32 sum or difference has no second rounding on store. Keep subnormal
-// inputs and results in software because the host may flush them to zero.
+// A sum of two floats is a multiple of 2^-149. Even a subnormal
+// difference is exact, so the final store cannot round a second time.
 bool CanAddFloats(float a, float b) {
-    const uint32_t x = bits(a) & 0x7fffffffu;
-    const uint32_t y = bits(b) & 0x7fffffffu;
-    return FLT_EVAL_METHOD == 0 && x87_cert_round_nearest() &&
-           (x == 0 || x >= 0x00800000u) && (y == 0 || y >= 0x00800000u) &&
-           x < 0x7f800000u && y < 0x7f800000u;
+#if X87_CERT_SSE2 || X87_CERT_NEON || defined(__wasm__) || (defined(__arm__) && defined(__ARM_FP))
+    // Let software handle infinities and signaling NaNs before any host operation.
+    return FLT_EVAL_METHOD == 0 && (bits(a) & 0x7fffffffu) < 0x7f800000u &&
+           (bits(b) & 0x7fffffffu) < 0x7f800000u && x87_cert_round_nearest();
+#else
+    return false;
+#endif
 }
 } // namespace
 
 namespace VxParameterMath {
 float Add(float a, float b) {
-    if (CanAddFloats(a, b)) {
-        const float sum = a + b;
-        if (std::fabs(sum) >= FLT_MIN) return sum;
-    }
-    Arithmetic fp;
-    return arithmeticResult(fp.store(VxFloat80Add(fp.context, fp.load(a), fp.load(b))), b, a);
+    if (CanAddFloats(a, b)) return a + b;
+    return arithmeticResult(x87_add_float(a, b), b, a);
 }
 float Subtract(float a, float b) {
-    if (CanAddFloats(a, b)) {
-        const float difference = a - b;
-        if (std::fabs(difference) >= FLT_MIN) return difference;
-    }
-    Arithmetic fp;
-    return arithmeticResult(fp.store(VxFloat80Subtract(fp.context, fp.load(a), fp.load(b))), a, b);
+    if (CanAddFloats(a, b)) return a - b;
+    return arithmeticResult(x87_add_float(a, -b), a, b);
 }
 float Multiply(float a, float b) {
     Arithmetic fp;

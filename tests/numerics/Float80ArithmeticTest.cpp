@@ -2,6 +2,7 @@
 #include "VxFloat80.h"
 #include "VxMatrix.h"
 #include "VxFPUControlWord.h"
+#include "VxParameterMath.h"
 #include "../../src/VxOBBOverlap.h"
 #define VX_OBB_OBB_NATIVE_PROBE
 #include "../VxMath/ObbIntersectionReferenceTest.cpp"
@@ -596,6 +597,23 @@ static void CheckGradualUnderflow() {
     EXPECT_TRUE(VxOBBOverlap(left, right));
 }
 
+static void CheckParameterSums() {
+    // Add and Subtract use the parameter binding's fixed 24-bit precision.
+    const uint32_t bits[] = {1, 0x007fffffu, 0x80000001u, 0x80000000u, 0x7fc00001u, 0xffc00002u, 0x7f800000u};
+    float f[7];
+    memcpy(f, bits, sizeof(f));
+    EXPECT_EQ(0x00800000u, FloatBits(VxParameterMath::Add(f[0], f[1])));
+    EXPECT_EQ(1u, FloatBits(VxParameterMath::Subtract(FLT_MIN, f[1])));
+    EXPECT_EQ(0x80000001u, FloatBits(VxParameterMath::Add(f[2], 0.0f)));
+    EXPECT_EQ(0x80000000u, FloatBits(VxParameterMath::Subtract(f[3], 0.0f)));
+    EXPECT_EQ(0u, FloatBits(VxParameterMath::Add(f[2], f[0])));
+    EXPECT_EQ(0x3f800000u, FloatBits(VxParameterMath::Add(1.0f, 1.0f / 16777216)));
+    EXPECT_EQ(0x7f800000u, FloatBits(VxParameterMath::Add(FLT_MAX, FLT_MAX)));
+    EXPECT_EQ(0xffc00000u, FloatBits(VxParameterMath::Subtract(f[6], f[6])));
+    EXPECT_EQ(bits[5], FloatBits(VxParameterMath::Add(f[5], f[4])));
+    EXPECT_EQ(bits[5], FloatBits(VxParameterMath::Subtract(f[4], f[5])));
+}
+
 static void CheckParallelBoxes() {
     VxOBB a;
     a.m_Center.Set(0, 0, 0);
@@ -620,6 +638,7 @@ static void CheckUnderflowAtEveryPrecision() {
             SCOPED_TRACE(word);
             VxSetFPUControlWord(word);
             CheckGradualUnderflow();
+            CheckParameterSums();
             CheckParallelBoxes();
             CheckBatchTransforms();
             CheckTransformNaNs();
