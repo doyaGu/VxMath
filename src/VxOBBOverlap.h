@@ -70,8 +70,10 @@ static bool VxOBBRadiusContains(VxFloatContext &context, bool certified, const f
         const VxOBBSum radius = VxOBBProductSum64(radiusPairs, 4, paired);
         const VxOBBSum projection = VxOBBProductSum64(projectionPairs, projectionTerms);
         const double excess = radius.Value - fabs(projection.Value);
-        if (fabs(excess) > 2 * (radius.Bound + projection.Bound))
-            return excess > 0;
+        // A parallel pair of axes can make every product exactly zero.
+        const double bound = 2 * (radius.Bound + projection.Bound);
+        if (bound == 0.0 || fabs(excess) > bound)
+            return excess >= 0.0;
     }
     const VxFloat80 radius = VxOBBProductSum(context, radiusPairs, 4, paired);
     const VxFloat80 projection = VxOBBProductSum(context, projectionPairs, projectionTerms);

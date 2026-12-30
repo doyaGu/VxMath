@@ -596,6 +596,22 @@ static void CheckGradualUnderflow() {
     EXPECT_TRUE(VxOBBOverlap(left, right));
 }
 
+static void CheckParallelBoxes() {
+    VxOBB a;
+    a.m_Center.Set(0, 0, 0);
+    a.m_Extents.Set(1, 1, 1);
+    a.m_Axis[0].Set(1, 0, 0);
+    a.m_Axis[1].Set(0, 1, 0);
+    a.m_Axis[2].Set(0, 0, 1);
+    VxOBB b = a;
+    b.m_Center.Set(2, 2, 2);
+    EXPECT_TRUE(VxOBBOverlap(a, b));
+    // The three parallel edge pairs have zero radius and projection.
+    // The next representable center separates the boxes on the last axis.
+    b.m_Center.z = 2.0f + 2 * FLT_EPSILON;
+    EXPECT_FALSE(VxOBBOverlap(a, b));
+}
+
 static void CheckUnderflowAtEveryPrecision() {
     const XWORD precision[] = {0x007f, 0x027f, 0x037f};
     for (int mode = 0; mode < 4; ++mode) {
@@ -604,6 +620,7 @@ static void CheckUnderflowAtEveryPrecision() {
             SCOPED_TRACE(word);
             VxSetFPUControlWord(word);
             CheckGradualUnderflow();
+            CheckParallelBoxes();
             CheckBatchTransforms();
             CheckTransformNaNs();
             EXPECT_EQ(word, VxGetFPUControlWord() & 0x0f7f);
