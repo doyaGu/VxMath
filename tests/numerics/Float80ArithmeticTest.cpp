@@ -367,6 +367,40 @@ TEST(Float80Arithmetic, ThreeComponentTransformsIgnoreSignalingNaNsOutsideXYZ) {
     }
 }
 
+static void CheckTransformNaNs() {
+    const uint32_t bits[] = {0x7fc11111u, 0xffc22222u, 0x7f833333u, 0xffc44444u};
+    float nan[4];
+    memcpy(nan, bits, sizeof(nan));
+    VxMatrix m;
+    m[0].Set(nan[0], 0, FLT_MAX, 0);
+    m[1].Set(nan[1], nan[1], -FLT_MAX, 0);
+    m[2].Set(nan[2], nan[2], 0, nan[2]);
+    m[3].Set(nan[3], nan[3], 0, nan[3]);
+    VxVector in(2, 2, 1), point, direction;
+    Vx3DMultiplyMatrixVector(&point, m, &in);
+    Vx3DRotateVector(&direction, m, &in);
+    EXPECT_EQ(0xffc00000u, FloatBits(point.z));
+    EXPECT_EQ(0xffc00000u, FloatBits(direction.z));
+
+    VxMatrix right, result;
+    for (int r = 0; r < 4; ++r)
+        right[r].Set(2, 2, 1, 1);
+    Vx3DMultiplyMatrix(result, m, right);
+    EXPECT_EQ(bits[0], FloatBits(result[0][0]));
+    EXPECT_EQ(bits[1], FloatBits(result[2][0]));
+    EXPECT_EQ(0x7fc33333u, FloatBits(result[3][0]));
+    EXPECT_EQ(0xffc00000u, FloatBits(result[1][2]));
+
+    // With two NaNs in a product the single transform selects the
+    // matrix operand. Matrix products select the input.
+    memcpy(&in.x, bits + 2, sizeof(float));
+    memcpy(&right[0][0], bits + 2, sizeof(float));
+    Vx3DMultiplyMatrix(result, m, right);
+    EXPECT_EQ(0x7fc33333u, FloatBits(result[0][0]));
+    Vx3DMultiplyMatrixVector(&point, m, &in);
+    EXPECT_EQ(bits[0], FloatBits(point.x));
+}
+
 static void CheckPointTransformRounding() {
     // A quarter and three quarters of an ulp distinguish nearest from all
     // three directed modes. Check the original add order in the fourth row.
@@ -498,6 +532,7 @@ static void CheckUnderflowAtEveryPrecision() {
             SCOPED_TRACE(word);
             VxSetFPUControlWord(word);
             CheckGradualUnderflow();
+            CheckTransformNaNs();
             EXPECT_EQ(word, VxGetFPUControlWord() & 0x0f7f);
         }
     }

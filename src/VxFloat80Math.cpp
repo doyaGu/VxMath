@@ -200,65 +200,77 @@ static inline bool VxProductOperands(const VxMatrix &a, const VxMatrix &b) {
 }
 #endif
 
+static X87_CERT_COLD_NOINLINE void VxMultiplyMatrixFloat32(VxMatrix &result, const VxMatrix &a, const VxMatrix &b) {
+    VxMatrix out;
+    for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 4; ++c) {
+            // The operand order selects the NaN that the original returns.
+            const float x = x87_multiply_float(b[r][0], a[0][c]);
+            const float y = x87_multiply_float(b[r][1], a[1][c]);
+            const float z = x87_multiply_float(b[r][2], a[2][c]);
+            const float xy = r == 2 ? x87_add_float(y, x) : x87_add_float(x, y);
+            out[r][c] = r == 3 ? x87_add_float(x87_add_float(z, a[3][c]), xy) : x87_add_float(xy, z);
+        }
+    out[3][3] = 1;
+    result = out;
+}
+
+static void VxMultiplyMatrixInPlace(VxMatrix &result, const VxMatrix &a, const VxMatrix &b) {
+    VxMatrix out;
+    const x87_ctx_t math = x87_ctx_from_cw(VxGetFPUControlWord());
+    // The original alias branch uses x87 and a different summation order.
+    for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 3; ++c) {
+            const x87_float80_t x = VxExtendedProduct(math, a[0][c], b[r][0]);
+            const x87_float80_t y = VxExtendedProduct(math, a[1][c], b[r][1]);
+            const x87_float80_t z = VxExtendedProduct(math, a[2][c], b[r][2]);
+            x87_float80_t sum;
+            if (r == 0 && c == 0)
+                sum = x87_add(math, x87_add(math, z, x), y);
+            else if ((r == 0 && c != 0) || (r != 0 && c == 0))
+                sum = x87_add(math, x87_add(math, y, z), x);
+            else
+                sum = x87_add(math, x87_add(math, x, z), y);
+            if (r == 3)
+                sum = x87_add(math, sum, x87_from_f32(a[3][c]));
+            out[r][c] = x87_to_f32(math, sum);
+        }
+    out[0][3] = out[1][3] = out[2][3] = 0;
+    out[3][3] = 1;
+    result = out;
+}
+
 void Vx3DMultiplyMatrix(VxMatrix &result, const VxMatrix &a, const VxMatrix &b) {
     if (&result == &a || &result == &b) {
-        VxMatrix out;
-        const x87_ctx_t math = x87_ctx_from_cw(VxGetFPUControlWord());
-        // The original alias branch uses x87 and a different summation order.
-        for (int r = 0; r < 4; ++r)
-            for (int c = 0; c < 3; ++c) {
-                const x87_float80_t x = VxExtendedProduct(math, a[0][c], b[r][0]);
-                const x87_float80_t y = VxExtendedProduct(math, a[1][c], b[r][1]);
-                const x87_float80_t z = VxExtendedProduct(math, a[2][c], b[r][2]);
-                x87_float80_t sum;
-                if (r == 0 && c == 0)
-                    sum = x87_add(math, x87_add(math, z, x), y);
-                else if ((r == 0 && c != 0) || (r != 0 && c == 0))
-                    sum = x87_add(math, x87_add(math, y, z), x);
-                else
-                    sum = x87_add(math, x87_add(math, x, z), y);
-                if (r == 3)
-                    sum = x87_add(math, sum, x87_from_f32(a[3][c]));
-                out[r][c] = x87_to_f32(math, sum);
-            }
-        out[0][3] = out[1][3] = out[2][3] = 0;
-        out[3][3] = 1;
-        result = out;
-    } else {
-        // The original evaluates the fourth column too and replaces only [3][3].
-#if defined(VX_SIMD_SSE)
-        const VxProductMode mode = VxGetProductMode();
-        if (mode != VX_PRODUCT_SOFTWARE && (mode == VX_PRODUCT_HARDWARE || VxProductOperands(a, b))) {
-            const __m128 a0 = _mm_loadu_ps(a[0]), a1 = _mm_loadu_ps(a[1]);
-            const __m128 a2 = _mm_loadu_ps(a[2]), a3 = _mm_loadu_ps(a[3]);
-            __m128 rows[4];
-            for (int r = 0; r < 4; ++r) {
-                const __m128 x = _mm_mul_ps(a0, _mm_set1_ps(b[r][0]));
-                const __m128 y = _mm_mul_ps(a1, _mm_set1_ps(b[r][1]));
-                const __m128 z = _mm_mul_ps(a2, _mm_set1_ps(b[r][2]));
-                const __m128 xy = _mm_add_ps(x, y);
-                rows[r] = r == 3 ? _mm_add_ps(_mm_add_ps(z, a3), xy) : _mm_add_ps(xy, z);
-            }
-            // [3][3] is set in the register: a row stored whole, patched and read back whole at once stalls the processor.
-            rows[3] = _mm_shuffle_ps(rows[3], _mm_unpackhi_ps(rows[3], _mm_set1_ps(1.0f)), _MM_SHUFFLE(1, 0, 1, 0));
-            for (int r = 0; r < 4; ++r)
-                _mm_storeu_ps(&result[r].x, rows[r]);
-            return;
-        }
-#endif
-        VxMatrix out;
-        for (int r = 0; r < 4; ++r)
-            for (int c = 0; c < 4; ++c) {
-                // The operand order selects the NaN that the original returns.
-                const float x = x87_multiply_float(b[r][0], a[0][c]);
-                const float y = x87_multiply_float(b[r][1], a[1][c]);
-                const float z = x87_multiply_float(b[r][2], a[2][c]);
-                const float xy = r == 2 ? x87_add_float(y, x) : x87_add_float(x, y);
-                out[r][c] = r == 3 ? x87_add_float(x87_add_float(z, a[3][c]), xy) : x87_add_float(xy, z);
-            }
-        out[3][3] = 1;
-        result = out;
+        VxMultiplyMatrixInPlace(result, a, b);
+        return;
     }
+    // The original evaluates the fourth column too and replaces only [3][3].
+#if defined(VX_SIMD_SSE)
+    const VxProductMode mode = VxGetProductMode();
+    if (mode != VX_PRODUCT_SOFTWARE && (mode == VX_PRODUCT_HARDWARE || VxProductOperands(a, b))) {
+        const __m128 a0 = _mm_loadu_ps(a[0]), a1 = _mm_loadu_ps(a[1]);
+        const __m128 a2 = _mm_loadu_ps(a[2]), a3 = _mm_loadu_ps(a[3]);
+        __m128 rows[4];
+        for (int r = 0; r < 4; ++r) {
+            const __m128 x = _mm_mul_ps(a0, _mm_set1_ps(b[r][0]));
+            const __m128 y = _mm_mul_ps(a1, _mm_set1_ps(b[r][1]));
+            const __m128 z = _mm_mul_ps(a2, _mm_set1_ps(b[r][2]));
+            const __m128 xy = _mm_add_ps(x, y);
+            rows[r] = r == 3 ? _mm_add_ps(_mm_add_ps(z, a3), xy) : _mm_add_ps(xy, z);
+        }
+        // [3][3] is set in the register: a row stored whole, patched and read back whole at once stalls the processor.
+        rows[3] = _mm_shuffle_ps(rows[3], _mm_unpackhi_ps(rows[3], _mm_set1_ps(1.0f)), _MM_SHUFFLE(1, 0, 1, 0));
+        // Native NaN selection depends on the instruction order and host.
+        const __m128 first = _mm_cmpunord_ps(rows[0], rows[1]);
+        const __m128 last = _mm_cmpunord_ps(rows[2], rows[3]);
+        for (int r = 0; r < 4; ++r)
+            _mm_storeu_ps(&result[r].x, rows[r]);
+        if (!_mm_movemask_ps(_mm_or_ps(first, last)))
+            return;
+    }
+#endif
+    VxMultiplyMatrixFloat32(result, a, b);
 }
 
 #if defined(VX_SIMD_SSE)
@@ -279,7 +291,7 @@ static inline __m128 VxTransformRow(const float *row) {
 
 // Finish reading the input before writing an aliased vector. Directions
 // omit the final addition even for zero translations to preserve -0.
-static void VxTransformVectorFloat32(VxVector *out, const VxMatrix &m, const VxVector *in, bool translate) {
+static X87_CERT_COLD_NOINLINE void VxTransformVectorFloat32(VxVector *out, const VxMatrix &m, const VxVector *in, bool translate) {
     VxVector result;
     for (int c = 0; c < 3; ++c) {
         const float x = x87_multiply_float(m[0][c], in->x);
@@ -299,8 +311,11 @@ static VX_SIMD_INLINE void VxTransformVector(VxVector *out, const VxMatrix &m, c
         const __m128 y = _mm_mul_ps(VxTransformRow(m[1]), _mm_set1_ps(in->y));
         const __m128 z = _mm_mul_ps(VxTransformRow(m[2]), _mm_set1_ps(in->z));
         const __m128 sum = _mm_add_ps(_mm_add_ps(x, y), z);
-        VxSIMDStoreFloat3(&out->x, translate ? _mm_add_ps(sum, VxTransformRow(m[3])) : sum);
-        return;
+        const __m128 result = translate ? _mm_add_ps(sum, VxTransformRow(m[3])) : sum;
+        if (!_mm_movemask_ps(_mm_cmpunord_ps(result, result))) {
+            VxSIMDStoreFloat3(&out->x, result);
+            return;
+        }
     }
 #endif
     VxTransformVectorFloat32(out, m, in, translate);
