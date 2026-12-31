@@ -55,8 +55,8 @@ inline float VxVector::Dot(const VxVector &iV) const {
     return x * iV.x + y * iV.y + z * iV.z;
 #endif
 }
-inline VxVector VxVector::operator+(float s) const { return VxVector(x + s, y + s, z + s); }
-inline VxVector VxVector::operator-(float s) const { return VxVector(x - s, y - s, z - s); }
+inline VxVector VxVector::operator+(float s) const { return *this + VxVector(s); }
+inline VxVector VxVector::operator-(float s) const { return *this - VxVector(s); }
 inline void VxVector::Normalize() {
 #if defined(VX_SIMD_SSE)
     VxSIMDNormalizeVector(this);
@@ -74,81 +74,69 @@ inline void VxVector::Normalize() {
 inline void VxVector::Set(float _x, float _y, float _z) { x = _x; y = _y; z = _z; }
 inline const float &VxVector::operator[](int i) const { return *((&x) + i); }
 inline float &VxVector::operator[](int i) { return *((&x) + i); }
-inline VxVector &VxVector::operator+=(const VxVector &v) {
-#if defined(VX_SIMD_SSE)
-    __m128 lhs = VxSIMDLoadFloat3(&x);
-    __m128 rhs = VxSIMDLoadFloat3(&v.x);
-    VxSIMDStoreFloat3(&x, _mm_add_ps(lhs, rhs));
-#else
-    x += v.x; y += v.y; z += v.z;
-#endif
-    return *this;
-}
-inline VxVector &VxVector::operator-=(const VxVector &v) {
-#if defined(VX_SIMD_SSE)
-    __m128 lhs = VxSIMDLoadFloat3(&x);
-    __m128 rhs = VxSIMDLoadFloat3(&v.x);
-    VxSIMDStoreFloat3(&x, _mm_sub_ps(lhs, rhs));
-#else
-    x -= v.x; y -= v.y; z -= v.z;
-#endif
-    return *this;
-}
-inline VxVector &VxVector::operator*=(const VxVector &v) {
-#if defined(VX_SIMD_SSE)
-    __m128 lhs = VxSIMDLoadFloat3(&x);
-    __m128 rhs = VxSIMDLoadFloat3(&v.x);
-    VxSIMDStoreFloat3(&x, _mm_mul_ps(lhs, rhs));
-#else
-    x *= v.x; y *= v.y; z *= v.z;
-#endif
-    return *this;
-}
-inline VxVector &VxVector::operator/=(const VxVector &v) {
-#if defined(VX_SIMD_SSE)
-    __m128 lhs = VxSIMDLoadFloat3(&x);
-    __m128 rhs = VxSIMDLoadFloat3(&v.x);
-    VxSIMDStoreFloat3(&x, _mm_div_ps(lhs, rhs));
-#else
-    x /= v.x; y /= v.y; z /= v.z;
-#endif
-    return *this;
-}
-inline VxVector &VxVector::operator*=(float s) {
-#if defined(VX_SIMD_SSE)
-    __m128 lhs = VxSIMDLoadFloat3(&x);
-    VxSIMDStoreFloat3(&x, _mm_mul_ps(lhs, _mm_set1_ps(s)));
-#else
-    x *= s; y *= s; z *= s;
-#endif
-    return *this;
-}
-inline VxVector &VxVector::operator/=(float s) {
-    float temp = 1.0f / s;
-#if defined(VX_SIMD_SSE)
-    __m128 lhs = VxSIMDLoadFloat3(&x);
-    VxSIMDStoreFloat3(&x, _mm_mul_ps(lhs, _mm_set1_ps(temp)));
-#else
-    x *= temp; y *= temp; z *= temp;
-#endif
-    return *this;
-}
+inline VxVector &VxVector::operator+=(const VxVector &v) { return *this = *this + v; }
+inline VxVector &VxVector::operator-=(const VxVector &v) { return *this = *this - v; }
+inline VxVector &VxVector::operator*=(const VxVector &v) { return *this = *this * v; }
+inline VxVector &VxVector::operator/=(const VxVector &v) { return *this = *this / v; }
+inline VxVector &VxVector::operator*=(float s) { return *this = *this * s; }
+inline VxVector &VxVector::operator/=(float s) { return *this = *this / s; }
 
 inline const VxVector operator+(const VxVector &v) { return v; }
 inline const VxVector operator-(const VxVector &v) { return VxVector(-v.x, -v.y, -v.z); }
-// A vector is often written as three floats and used at once. Reading two of them with one load would wait for the stores,
-// so the operators below read each by itself; they store x and y together, which serves a reader of one as well as of both.
-inline VxVector VxVectorOf(float x, float y, float z) {
-    VxVector r(x, y, z);
-#if defined(VX_SIMD_SSE2)
-    _mm_storel_epi64(reinterpret_cast<__m128i *>(&r.x), _mm_castps_si128(_mm_unpacklo_ps(_mm_set_ss(x), _mm_set_ss(y))));
-#endif
-    return r;
+
+// Packed operations preserve the first NaN, even for a signaling operand.
+static inline float VxPackedNaN(float a, float b) {
+    uint32_t first, second;
+    memcpy(&first, &a, sizeof(first));
+    memcpy(&second, &b, sizeof(second));
+    const uint32_t bits = (first & 0x7fffffffu) > 0x7f800000u ? first | 0x00400000u :
+                          (second & 0x7fffffffu) > 0x7f800000u ? second | 0x00400000u : 0xffc00000u;
+    float result;
+    memcpy(&result, &bits, sizeof(result));
+    return result;
 }
-inline const VxVector operator+(const VxVector &v1, const VxVector &v2) { return VxVectorOf(v1.x + v2.x, v1.y + v2.y, v1.z + v2.z); }
-inline const VxVector operator-(const VxVector &v1, const VxVector &v2) { return VxVectorOf(v1.x - v2.x, v1.y - v2.y, v1.z - v2.z); }
-inline const VxVector operator*(const VxVector &v1, const VxVector &v2) { return VxVectorOf(v1.x * v2.x, v1.y * v2.y, v1.z * v2.z); }
-inline const VxVector operator/(const VxVector &v1, const VxVector &v2) { return VxVectorOf(v1.x / v2.x, v1.y / v2.y, v1.z / v2.z); }
+
+// Paired stores let subsequent SIMD loads read X and Y without a stall.
+static inline VxVector VxVectorOf(float x, float y, float z) {
+    VxVector result(x, y, z);
+#if defined(VX_SIMD_SSE2)
+    const __m128 xy = _mm_unpacklo_ps(_mm_set_ss(x), _mm_set_ss(y));
+    _mm_storel_epi64(reinterpret_cast<__m128i *>(&result.x), _mm_castps_si128(xy));
+#endif
+    return result;
+}
+
+static VX_SIMD_INLINE VxVector VxVectorResult(const VxVector &a, const VxVector &b, float x, float y, float z,
+                                             bool ordered = false) {
+#if defined(_MSC_VER) && !defined(__clang__) && defined(VX_SIMD_X86) && defined(VX_SIMD_SSE2) && !defined(VX_SIMD_USE_SIMDE)
+    // MSVC keeps the operand order of SUB and DIV. Clang may fold NaNs.
+    if (ordered)
+        return VxVectorOf(x, y, z);
+#else
+    (void)ordered;
+#endif
+#if defined(VX_SIMD_SSE2)
+    const __m128 value = _mm_set_ps(z, z, y, x);
+    if (!_mm_movemask_ps(_mm_cmpunord_ps(value, value)))
+        return VxVectorOf(x, y, z);
+#endif
+    return VxVector(x == x ? x : VxPackedNaN(a.x, b.x),
+                    y == y ? y : VxPackedNaN(a.y, b.y),
+                    z == z ? z : VxPackedNaN(a.z, b.z));
+}
+
+inline const VxVector operator+(const VxVector &a, const VxVector &b) {
+    return VxVectorResult(a, b, a.x + b.x, a.y + b.y, a.z + b.z);
+}
+inline const VxVector operator-(const VxVector &a, const VxVector &b) {
+    return VxVectorResult(a, b, a.x - b.x, a.y - b.y, a.z - b.z, true);
+}
+inline const VxVector operator*(const VxVector &a, const VxVector &b) {
+    return VxVectorResult(a, b, a.x * b.x, a.y * b.y, a.z * b.z);
+}
+inline const VxVector operator/(const VxVector &a, const VxVector &b) {
+    return VxVectorResult(a, b, a.x / b.x, a.y / b.y, a.z / b.z, true);
+}
 inline int operator<(const VxVector &v1, const VxVector &v2) {
 #if defined(VX_SIMD_SSE)
     __m128 a = VxSIMDLoadFloat3(&v1.x);
@@ -167,9 +155,12 @@ inline int operator<=(const VxVector &v1, const VxVector &v2) {
     return v1[0] <= v2[0] && v1[1] <= v2[1] && v1[2] <= v2[2];
 #endif
 }
-inline const VxVector operator*(const VxVector &v, float s) { return VxVectorOf(v.x * s, v.y * s, v.z * s); }
+inline const VxVector operator*(const VxVector &v, float s) { return v * VxVector(s); }
 inline const VxVector operator*(float s, const VxVector &v) { return v * s; }
-inline const VxVector operator/(const VxVector &v, float s) { return v * (1.0f / s); }
+inline const VxVector operator/(const VxVector &v, float s) {
+    const float inverse = 1.0f / s;
+    return VxVectorResult(v, VxVector(s), v.x * inverse, v.y * inverse, v.z * inverse);
+}
 inline int operator==(const VxVector &v1, const VxVector &v2) {
 #if defined(VX_SIMD_SSE)
     __m128 a = VxSIMDLoadFloat3(&v1.x);
@@ -614,24 +605,15 @@ VX_SIMD_INLINE void VxSIMDNormalizeVector(VxVector *v) noexcept {
 }
 
 VX_SIMD_INLINE void VxSIMDAddVector(VxVector *result, const VxVector *a, const VxVector *b) noexcept {
-    __m128 aVec = VxSIMDLoadFloat3(&a->x);
-    __m128 bVec = VxSIMDLoadFloat3(&b->x);
-    __m128 resultVec = _mm_add_ps(aVec, bVec);
-    VxSIMDStoreFloat3(&result->x, resultVec);
+    *result = *a + *b;
 }
 
 VX_SIMD_INLINE void VxSIMDSubtractVector(VxVector *result, const VxVector *a, const VxVector *b) noexcept {
-    __m128 aVec = VxSIMDLoadFloat3(&a->x);
-    __m128 bVec = VxSIMDLoadFloat3(&b->x);
-    __m128 resultVec = _mm_sub_ps(aVec, bVec);
-    VxSIMDStoreFloat3(&result->x, resultVec);
+    *result = *a - *b;
 }
 
 VX_SIMD_INLINE void VxSIMDScaleVector(VxVector *result, const VxVector *v, float scalar) noexcept {
-    __m128 vec = VxSIMDLoadFloat3(&v->x);
-    __m128 scaleVec = _mm_set1_ps(scalar);
-    __m128 resultVec = _mm_mul_ps(vec, scaleVec);
-    VxSIMDStoreFloat3(&result->x, resultVec);
+    *result = *v * scalar;
 }
 
 VX_SIMD_INLINE float VxSIMDDotVector(const VxVector *a, const VxVector *b) noexcept {

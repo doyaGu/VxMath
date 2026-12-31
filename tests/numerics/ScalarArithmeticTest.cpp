@@ -21,6 +21,35 @@ class ScalarArithmeticTest : public ::testing::Test {
     void TearDown() override { VxSetFPUControlWord(SavedWord); }
 };
 
+static void CheckVectorBits(const VxVector &v, uint32_t x, uint32_t y, uint32_t z) {
+    uint32_t bits[3];
+    memcpy(bits, &v.x, sizeof(bits));
+    EXPECT_EQ(x, bits[0]);
+    EXPECT_EQ(y, bits[1]);
+    EXPECT_EQ(z, bits[2]);
+}
+
+TEST_F(ScalarArithmeticTest, VectorOperatorsPreserveTheFirstNaNAndQuietSignalingOperands) {
+    const uint32_t bits[] = {0x7fc01234u, 0xff801234u, 0xffc05678u};
+    float f[3];
+    memcpy(f, bits, sizeof(f));
+    const VxVector a(f[0], f[1], 1), b(f[1], f[2], f[2]);
+    const uint32_t quiet = 0xffc01234u;
+    CheckVectorBits(a + b, bits[0], quiet, bits[2]);
+    CheckVectorBits(a - b, bits[0], quiet, bits[2]);
+    CheckVectorBits(a * b, bits[0], quiet, bits[2]);
+    CheckVectorBits(a / b, bits[0], quiet, bits[2]);
+    CheckVectorBits(a * f[2], bits[0], quiet, bits[2]);
+    CheckVectorBits(f[2] * a, bits[0], quiet, bits[2]);
+    CheckVectorBits(a / f[2], bits[0], quiet, bits[2]);
+    VxVector v = a;
+    CheckVectorBits(v += b, bits[0], quiet, bits[2]);
+    CheckVectorBits(v -= b, bits[0], quiet, bits[2]);
+    CheckVectorBits(v *= b, bits[0], quiet, bits[2]);
+    CheckVectorBits(v /= b, bits[0], quiet, bits[2]);
+    CheckVectorBits(VxVector(0, -0.0f, 1) / VxVector(0, 1, -0.0f), 0xffc00000u, 0x80000000u, 0xff800000u);
+}
+
 TEST_F(ScalarArithmeticTest, PointAndDirectionPreserveTheirStorageBoundaries) {
     const float halfUlp = 1.0f / 16777216.0f;
     VxMatrix m;
