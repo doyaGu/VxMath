@@ -3,7 +3,7 @@
 
 #include "VxMathDefines.h"
 
-#if VXMATH_ENABLE_X87_EMULATION && !defined(VXMATH_SCALAR_STATIC)
+#if !defined(VXMATH_SCALAR_STATIC)
 #define VX_SCALAR_METHOD VX_EXPORT
 #else
 #define VX_SCALAR_METHOD

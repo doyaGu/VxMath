@@ -48,8 +48,8 @@ implicit conversion back to a native number. With emulation enabled each
 16-byte scalar holds its register bits, precision and rounding direction.
 A value remains valid after the context changes or goes out of scope.
 Operands of an expression must use the same precision and rounding.
-With emulation disabled the scalar contains one double and the operators
-are inline. Neither representation is a file format. Rebuild consumers
+With emulation disabled the scalar contains one double.
+Neither representation is a file format. Rebuild consumers
 when changing the scalar headers or the emulation option.
 
 The context is a snapshot. Construct a new one after changing the control
@@ -179,9 +179,9 @@ Floating-point contraction is disabled, and supported Release
 builds enable interprocedural optimization across the numerical sources.
 
 The CMake target exports the selected mode to consumers. Rebuild all consumers
-when changing it: scalar representations and the matrix implementation depend
-on that selection. Free magnitude and normalization functions always remain
-library entry points.
+when changing it because the scalar representation depends on that selection.
+Both modes export the same scalar arithmetic. Scalar templates, comparisons and sign operations
+remain inline in both modes.
 
 `cmake/VxScalar.cmake` also provides `vx_add_scalar_arithmetic(target)` for
 hosts that supply a separate vector/matrix ABI. This target shares the same
@@ -214,8 +214,8 @@ to 0.15 and 12 radians respectively, and the right-angle cases use ±pi/2.
 `ScalarBenchmark` compares expression throughput with stateful `VxFloat80`
 operations. `ScalarNativeBenchmark` uses native double arithmetic as its
 reference. Both compare the last 32,768 stored results bit for bit.
-`ScalarNativeTest` links neither VxMath nor the numerical backend, so an
-accidental dependency from the disabled scalar interface fails at link time.
+`ScalarNativeTest` compiles `VxScalar.cpp` without the rest of VxMath or
+libx87 to catch accidental dependencies in the native implementation.
 
 `tests/scalar` exercises the scalar-only provider without SDL or GoogleTest.
 Configure the same build directory with `VXMATH_ENABLE_X87_EMULATION` set to

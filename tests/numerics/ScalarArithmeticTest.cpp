@@ -229,8 +229,13 @@ TEST_F(ScalarArithmeticTest, ExpressionsMatchReferenceInEveryArithmeticMode) {
             EXPECT_EQ(VxFloat80StoreFloat(reference, negative), (-one / 3).ToFloat());
             EXPECT_EQ(VxFloat80StoreFloat(reference, VxFloat80Negate(reference, third)), (-(one / 3)).ToFloat());
 #else
-            const double expectedRoot = sqrt(1.0 / 3.0 + 1.0);
-            const double expected = expectedRoot * expectedRoot - 1.0;
+            // Round each native operation to double. An IA32 caller can
+            // otherwise keep the square in an extended register across -1.
+            const volatile double third = 1.0 / 3.0;
+            const volatile double sum = third + 1.0;
+            const volatile double expectedRoot = sqrt(sum);
+            const volatile double square = expectedRoot * expectedRoot;
+            const double expected = square - 1.0;
             EXPECT_EQ((float)expected, result.ToFloat());
             EXPECT_EQ(expected, result.ToDouble());
             EXPECT_EQ((float)(-1.0 / 3.0), (-one / 3).ToFloat());

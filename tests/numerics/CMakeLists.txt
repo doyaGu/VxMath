@@ -4,13 +4,13 @@ enable_testing()
 
 get_filename_component(vx_root "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
 
-add_executable(ScalarNativeTest ScalarNativeTest.cpp)
+add_executable(ScalarNativeTest ScalarNativeTest.cpp "${vx_root}/src/VxScalar.cpp")
 target_include_directories(ScalarNativeTest PRIVATE "${vx_root}/include")
 target_compile_features(ScalarNativeTest PRIVATE cxx_std_11)
 target_compile_definitions(ScalarNativeTest PRIVATE VX_LIB VXMATH_ENABLE_X87_EMULATION=0)
 add_test(NAME ScalarNativeTest COMMAND ScalarNativeTest)
 
-include("${vx_root}/cmake/VxFloat80.cmake")
+include("${vx_root}/cmake/VxScalar.cmake")
 add_subdirectory("${vx_root}/deps/libx87" libx87)
 
 set(vx_environment_sources "${vx_root}/src/VxFPUControlWord.cpp")
@@ -20,10 +20,10 @@ if (CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID
 endif ()
 
 function(vx_add_numerical_library target emulate scalar)
-    add_library(${target} STATIC "${vx_root}/src/VxVectorMath.cpp" ${vx_environment_sources})
+    add_library(${target} STATIC "${vx_root}/src/VxVectorMath.cpp" "${vx_root}/src/VxScalar.cpp" ${vx_environment_sources})
     if (emulate)
         target_sources(${target} PRIVATE "${vx_root}/src/VxFloat80.cpp"
-                "${vx_root}/src/VxFloat80Math.cpp" "${vx_root}/src/VxScalar.cpp"
+                "${vx_root}/src/VxFloat80Math.cpp"
                 "${vx_root}/src/VxParameterMath.cpp")
         target_link_libraries(${target} PRIVATE libx87::x87)
     endif ()
@@ -34,10 +34,9 @@ function(vx_add_numerical_library target emulate scalar)
         target_compile_definitions(${target} PUBLIC VX_SIMD_NONE=1)
     endif ()
     vx_enable_float80_ipo(${target})
-    if (MSVC)
-        target_compile_options(${target} PUBLIC /fp:precise)
-    else ()
-        target_compile_options(${target} PUBLIC -fno-strict-aliasing -ffp-contract=off)
+    vx_configure_rounding(${target} PUBLIC)
+    if (NOT MSVC)
+        target_compile_options(${target} PUBLIC -fno-strict-aliasing)
     endif ()
 endfunction()
 

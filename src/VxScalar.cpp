@@ -1,4 +1,6 @@
 #include "VxScalar.h"
+
+#if VXMATH_ENABLE_X87_EMULATION
 #include "VxFPUControlWord.h"
 
 #include <libx87/x87.h>
@@ -95,3 +97,46 @@ VxScalar VxScalar::operator/(const VxScalar &other) const {
     const x87_float80_t result = x87_div(control, a, b);
     return VxScalar(m_Context, result.se, result.sig);
 }
+
+#else
+
+VxScalarContext::VxScalarContext() {}
+VxScalar VxScalarContext::Load(float value) const { return VxScalar(value); }
+VxScalar VxScalarContext::Load(double value) const { return VxScalar(value); }
+VxScalar VxScalarContext::Load(int32_t value) const { return VxScalar(value); }
+
+float VxScalar::ToFloat() const {
+    volatile float stored = static_cast<float>(m_Value);
+    return stored;
+}
+
+double VxScalar::ToDouble() const {
+    volatile double stored = m_Value;
+    return stored;
+}
+
+// MSVC LTCG can move SSE2 arithmetic into an /arch:IA32 caller, where
+// the x87 precision control would round double intermediates to 24 bits.
+#if defined(_MSC_VER) && defined(_M_IX86)
+#define VX_SCALAR_OP __declspec(noinline)
+#else
+#define VX_SCALAR_OP
+#endif
+
+VX_SCALAR_OP VxScalar VxScalar::SquareRoot() const { return VxScalar(sqrt(m_Value)); }
+VX_SCALAR_OP VxScalar VxScalar::operator+(const VxScalar &other) const { return VxScalar(m_Value + other.m_Value); }
+VX_SCALAR_OP VxScalar VxScalar::operator-(const VxScalar &other) const { return VxScalar(m_Value - other.m_Value); }
+VX_SCALAR_OP VxScalar VxScalar::operator*(const VxScalar &other) const { return VxScalar(m_Value * other.m_Value); }
+VX_SCALAR_OP VxScalar VxScalar::operator/(const VxScalar &other) const { return VxScalar(m_Value / other.m_Value); }
+
+#undef VX_SCALAR_OP
+
+VxScalarRelation VxScalar::Compare(const VxScalar &other) const {
+    if (m_Value < other.m_Value)
+        return VXSCALAR_LESS;
+    if (m_Value > other.m_Value)
+        return VXSCALAR_GREATER;
+    return m_Value == other.m_Value ? VXSCALAR_EQUAL : VXSCALAR_UNORDERED;
+}
+
+#endif

@@ -33,36 +33,8 @@ inline bool VxScalar::operator>=(const VxScalar &other) const {
 #else
 #include <math.h>
 
-inline VxScalarContext::VxScalarContext() {}
-inline VxScalar VxScalarContext::Load(float value) const { return VxScalar(value); }
-inline VxScalar VxScalarContext::Load(double value) const { return VxScalar(value); }
-inline VxScalar VxScalarContext::Load(int32_t value) const { return VxScalar(value); }
-
-inline float VxScalar::ToFloat() const {
-    volatile float stored = static_cast<float>(m_Value);
-    return stored;
-}
-
-inline double VxScalar::ToDouble() const {
-    volatile double stored = m_Value;
-    return stored;
-}
-
-inline VxScalar VxScalar::SquareRoot() const { return VxScalar(sqrt(m_Value)); }
 inline VxScalar VxScalar::Absolute() const { return VxScalar(fabs(m_Value)); }
 inline VxScalar VxScalar::operator-() const { return VxScalar(-m_Value); }
-inline VxScalar VxScalar::operator+(const VxScalar &other) const { return VxScalar(m_Value + other.m_Value); }
-inline VxScalar VxScalar::operator-(const VxScalar &other) const { return VxScalar(m_Value - other.m_Value); }
-inline VxScalar VxScalar::operator*(const VxScalar &other) const { return VxScalar(m_Value * other.m_Value); }
-inline VxScalar VxScalar::operator/(const VxScalar &other) const { return VxScalar(m_Value / other.m_Value); }
-
-inline VxScalarRelation VxScalar::Compare(const VxScalar &other) const {
-    if (m_Value < other.m_Value)
-        return VXSCALAR_LESS;
-    if (m_Value > other.m_Value)
-        return VXSCALAR_GREATER;
-    return m_Value == other.m_Value ? VXSCALAR_EQUAL : VXSCALAR_UNORDERED;
-}
 
 inline bool VxScalar::operator==(const VxScalar &other) const { return m_Value == other.m_Value; }
 inline bool VxScalar::operator!=(const VxScalar &other) const { return m_Value != other.m_Value; }

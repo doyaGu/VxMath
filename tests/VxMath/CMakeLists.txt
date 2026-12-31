@@ -882,7 +882,7 @@ if (NOT TEST_TARGET STREQUAL "VxMath_GroundTruth")
     vx_add_test(ScalarArithmeticTest SOURCES
             ../numerics/ScalarArithmeticTest.cpp
             ../numerics/ScalarPackedConsumerTest.cpp)
-    add_executable(ScalarNativeTest ../numerics/ScalarNativeTest.cpp)
+    add_executable(ScalarNativeTest ../numerics/ScalarNativeTest.cpp ../../src/VxScalar.cpp)
     target_include_directories(ScalarNativeTest PRIVATE "${VXMATH_INCLUDE_DIR}")
     target_compile_features(ScalarNativeTest PRIVATE cxx_std_11)
     target_compile_definitions(ScalarNativeTest PRIVATE VX_LIB VXMATH_ENABLE_X87_EMULATION=0)

@@ -4,7 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
-// This executable deliberately links no VxMath or numerical library.
+// Build the native scalar implementation without the rest of VxMath or libx87.
 int main()
 {
     const VxScalarContext math;
