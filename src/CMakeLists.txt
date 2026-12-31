@@ -1,3 +1,5 @@
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/VxQuaternion.cmake")
+
 include(CheckCXXCompilerFlag)
 
 set(VXMATH_PUBLIC_HEADERS
@@ -101,7 +103,6 @@ set(VXMATH_COMMON_SOURCES
         VxVectorMath.cpp
         VxConfiguration.cpp
         VxUserConfig.cpp
-        VxQuaternion.cpp
         VxIntersect_BoxBox.cpp
         VxIntersect_Plane.cpp
         VxIntersect_FaceFace.cpp
@@ -226,16 +227,7 @@ function(vx_configure_target TARGET_NAME)
             ${VXMATH_PRIVATE_HEADERS}
     )
 
-    if (MSVC AND VXMATH_TARGET_IS_X86 AND CMAKE_SIZEOF_VOID_P EQUAL 4)
-        set(_vx_libm_dir "${VXMATH_SOURCE_DIR}/../deps/sdl-libm")
-        set(_vx_libm_sources)
-        foreach(_vx_libm_file s_sin s_cos s_fabs s_floor s_scalbn s_copysign
-                e_rem_pio2 k_rem_pio2 k_sin k_cos)
-            list(APPEND _vx_libm_sources "${_vx_libm_dir}/${_vx_libm_file}.c")
-        endforeach()
-        target_sources(${TARGET_NAME} PRIVATE ${_vx_libm_sources})
-        set_source_files_properties(${_vx_libm_sources} PROPERTIES COMPILE_OPTIONS "/fp:precise;/arch:SSE2")
-    endif()
+    vx_add_quaternion_math(${TARGET_NAME})
 
     target_include_directories(${TARGET_NAME}
             PUBLIC

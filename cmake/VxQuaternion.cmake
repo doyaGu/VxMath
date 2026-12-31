@@ -1,0 +1,15 @@
+include_guard(GLOBAL)
+
+function(vx_add_quaternion_math target)
+    target_sources(${target} PRIVATE "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src/VxQuaternion.cpp")
+    if (MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID MATCHES "^(X86|x86)$")
+        set(_vx_libm_dir "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../deps/sdl-libm")
+        set(_vx_libm_sources)
+        foreach(_vx_libm_file s_sin s_cos s_fabs s_floor s_scalbn s_copysign
+                e_rem_pio2 k_rem_pio2 k_sin k_cos)
+            list(APPEND _vx_libm_sources "${_vx_libm_dir}/${_vx_libm_file}.c")
+        endforeach()
+        target_sources(${target} PRIVATE ${_vx_libm_sources})
+        set_source_files_properties(${_vx_libm_sources} PROPERTIES COMPILE_OPTIONS "/fp:precise;/arch:SSE2")
+    endif()
+endfunction()
