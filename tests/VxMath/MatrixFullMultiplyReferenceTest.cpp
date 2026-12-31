@@ -119,18 +119,33 @@ static M4Result M4Projective(M4Fn fn) {
     }
     return result;
 }
-// The original adds (first + second) + (third + fourth), each step a float: both ones are lost, wherever they stand.
+
+// Both pairs lose the unit when rounded to float, regardless of rotation.
 static M4Result M4Pairs(M4Fn fn) {
     M4Result result;
-    for (int row = 0; row < 4; ++row) for (int col = 0; col < 4; ++col) for (int rotate = 0; rotate < 4; ++rotate) {
-        VxMatrix a, b; a.Clear(); b.Clear(); const float large = std::ldexp(1.0f,30), x[4] = {large, 1, -large, 1};
-        for (int k = 0; k < 4; ++k) { const int index = (k + rotate) % 4; a[index][col] = x[k]; b[row][index] = 1; }
-        for (int mode = 0; mode < 3; ++mode) {
-            VxMatrix out; ++result.samples; result.errors += !(M4Execute(out, fn, a, b, mode) && out[row][col] == 0);
-        }
-    }
+    const float large = std::ldexp(1.0f, 30);
+    const float terms[4] = {large, 1, -large, 1};
+    for (int row = 0; row < 4; ++row)
+        for (int col = 0; col < 4; ++col)
+            for (int rotate = 0; rotate < 4; ++rotate) {
+                VxMatrix a, b;
+                a.Clear();
+                b.Clear();
+                for (int k = 0; k < 4; ++k) {
+                    const int index = (k + rotate) % 4;
+                    a[index][col] = terms[k];
+                    b[row][index] = 1;
+                }
+                for (int mode = 0; mode < 3; ++mode) {
+                    VxMatrix out;
+                    ++result.samples;
+                    if (!M4Execute(out, fn, a, b, mode) || out[row][col] != 0)
+                        ++result.errors;
+                }
+            }
     return result;
 }
+
 static M4Result M4Nonfinite(M4Fn fn) {
     M4Result result; const float infinity = HUGE_VALF;
     for (int col = 0; col < 4; ++col) for (int mode = 0; mode < 3; ++mode) for (int kind = 0; kind < 3; ++kind) {
