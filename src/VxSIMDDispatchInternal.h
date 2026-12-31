@@ -10,6 +10,9 @@ void VxSIMDDispatchRebuildAll();
 
 // Module-level dispatch rebuild hooks.
 void VxMathDispatchRebuild(int effectiveMode);
+#if defined(VX_MATH_AVX2)
+void VxFloat80MathDispatchRebuild(int effectiveMode);
+#endif
 void VxDistanceDispatchRebuild(int effectiveMode);
 void VxIntersectDispatchRebuild(int effectiveMode);
 void VxGraphicDispatchRebuild(int effectiveMode);

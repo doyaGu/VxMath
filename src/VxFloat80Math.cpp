@@ -1,8 +1,10 @@
-#include "VxBbox.h"
-#include "VxMatrix.h"
+#include "VxFloat80Math.h"
 #include "VxFPUControlWord.h"
 #include "VxFloatRounding.h"
-#include "VxSIMD.h"
+#if defined(VX_MATH_USE_AVX2)
+#include "VxAtomic.h"
+#include "VxSIMDDispatchInternal.h"
+#endif
 
 #include <libx87/x87.h>
 #include <float.h>
@@ -10,36 +12,24 @@
 #include <stddef.h>
 #include <string.h>
 
-// The original SIMD instructions round to nearest independently of the x87
-// control word. When flushing is enabled, only bounded products are safe.
-enum VxProductMode {
-    VX_PRODUCT_SOFTWARE,
-    VX_PRODUCT_BOUNDED,
-    VX_PRODUCT_HARDWARE
-};
+#if defined(VX_MATH_USE_AVX2)
+// Standalone numerical builds have no InitVxMath. Use the same CPU and
+// OS feature check until the engine selects a backend.
+static volatile int g_VxFloat80Mode = VxGetSIMDFeatures().AVX2 ? VX_SIMD_MODE_AVX2 : VX_SIMD_MODE_SSE2;
 
-static VX_SIMD_INLINE VxProductMode VxGetProductMode() {
-#if FLT_EVAL_METHOD != 0 || defined(__FAST_MATH__) || (defined(_M_IX86) && _M_IX86_FP < 2)
-    return VX_PRODUCT_SOFTWARE;
-#elif X87_CERT_NEON || defined(_M_ARM64EC)
+void VxFloat80MathDispatchRebuild(int mode) {
+    VxAtomicStoreInt(&g_VxFloat80Mode, mode);
+}
+
+static VX_SIMD_INLINE int VxFloat80Mode() {
 #if defined(_MSC_VER)
-    const uint64_t control = (uint64_t)_ReadStatusReg(ARM64_FPCR);
+    // An acquire load suffices on x64. Avoid a locked read-modify-write.
+    return ReadInt32Acquire(&g_VxFloat80Mode);
 #else
-    uint64_t control;
-    __asm__ __volatile__("mrs %0, fpcr" : "=r"(control));
-#endif
-    if (control & 0x00c00002u) // RMode, AH
-        return VX_PRODUCT_SOFTWARE;
-    return control & 0x01000001u ? VX_PRODUCT_BOUNDED : VX_PRODUCT_HARDWARE; // FZ, FIZ
-#elif X87_CERT_SSE2 && !defined(__wasm__)
-    const unsigned control = _mm_getcsr();
-    if (control & _MM_ROUND_MASK)
-        return VX_PRODUCT_SOFTWARE;
-    return control & 0x8040u ? VX_PRODUCT_BOUNDED : VX_PRODUCT_HARDWARE; // FTZ, DAZ
-#else
-    return x87_cert_round_nearest() ? VX_PRODUCT_HARDWARE : VX_PRODUCT_SOFTWARE;
+    return VxAtomicLoadInt(&g_VxFloat80Mode);
 #endif
 }
+#endif
 
 static inline bool VxUseHardwareRounding() {
     return VxGetProductMode() != VX_PRODUCT_SOFTWARE;
@@ -51,11 +41,6 @@ static inline uint32_t VxFloatMagnitudeBits(float value) {
     memcpy(&bits, &value, sizeof(bits));
     return bits & 0x7fffffffu;
 }
-
-// At or above 2^-39 every float is a multiple of 2^-62. Products and
-// every partial sum are multiples of 2^-124, including after cancellation.
-// Consequently neither input nor result flushing can change these operations.
-static const uint32_t VxProductMinimum = 0x2c000000u;
 
 static inline bool VxProductOperand(float value) {
     const uint32_t bits = VxFloatMagnitudeBits(value);
@@ -260,7 +245,20 @@ void Vx3DMultiplyMatrix(VxMatrix &result, const VxMatrix &a, const VxMatrix &b) 
         VxMultiplyMatrix<false>(result, a, b);
 }
 
+#if defined(VX_MATH_USE_AVX2)
+void VxMatrixProduct4Float32(VxMatrix &result, const VxMatrix &a, const VxMatrix &b) {
+    VxMultiplyMatrixFloat32<true>(result, a, b);
+}
+#endif
+
 void Vx3DMultiplyMatrix4(VxMatrix &result, const VxMatrix &a, const VxMatrix &b) {
+#if defined(VX_MATH_USE_AVX2)
+    const int mode = VxFloat80Mode();
+    if (mode == VX_SIMD_MODE_AVX2)
+        return VxMatrixProduct4AVX2(result, a, b);
+    if (mode == VX_SIMD_MODE_NONE)
+        return VxMultiplyMatrixFloat32<true>(result, a, b);
+#endif
     VxMultiplyMatrix<true>(result, a, b);
 }
 
@@ -283,12 +281,6 @@ static inline __m128 VxTransformRow(const float *row) {
     return _mm_shuffle_ps(value, value, _MM_SHUFFLE(0, 2, 1, 0));
 }
 
-static VX_SIMD_INLINE __m128 VxTransformXYZ(__m128 a, __m128 b, __m128 c, const VxVector *in) {
-    const __m128 x = _mm_mul_ps(a, _mm_set1_ps(in->x));
-    const __m128 y = _mm_mul_ps(b, _mm_set1_ps(in->y));
-    const __m128 z = _mm_mul_ps(c, _mm_set1_ps(in->z));
-    return _mm_add_ps(_mm_add_ps(x, y), z);
-}
 #endif
 
 // Finish reading the input before writing an aliased vector. Directions
@@ -404,55 +396,61 @@ static bool VxBoxCorners(VxVector *p, const VxBbox &box, const VxMatrix &m, x87_
         return false;
 
     const __m128 base = _mm_add_ps(VxTransformXYZ(a, b, c, &box.Min), t);
-    __m128 opposite, y, z;
     if (math.prec == X87_PREC_24) {
-        const __m128 size = _mm_sub_ps(high, low);
-        opposite = _mm_add_ps(base, _mm_mul_ps(a, _mm_shuffle_ps(size, size, 0)));
-        y = _mm_mul_ps(b, _mm_shuffle_ps(size, size, 0x55));
-        z = _mm_mul_ps(c, _mm_shuffle_ps(size, size, 0xaa));
-    } else {
-        // Pair the eight stored products. The X coordinate of point 4
-        // also needs an absolute error bound in case the terms cancel.
-        const double dx = double(box.Max.x) - box.Min.x;
-        const double dy = double(box.Max.y) - box.Min.y;
-        const double dz = double(box.Max.z) - box.Min.z;
-        const double product = dx * m[0][0];
-        double first = product + _mm_cvtss_f32(base);
-        const __m128d xTail = _mm_mul_pd(_mm_set1_pd(dx), _mm_cvtps_pd(_mm_shuffle_ps(a, a, _MM_SHUFFLE(0, 0, 2, 1))));
-        const __m128d yHead = _mm_mul_pd(_mm_set1_pd(dy), _mm_cvtps_pd(b));
-        const __m128d zHead = _mm_mul_pd(_mm_set1_pd(dz), _mm_cvtps_pd(c));
-        const __m128d tails = _mm_mul_pd(_mm_set_pd(dz, dy), _mm_cvtps_pd(_mm_unpackhi_ps(b, c)));
-        if (math.fast_64rn) {
-            const __m128i midpoints = _mm_or_si128(VxBoxMidpoints(xTail, yHead), VxBoxMidpoints(zHead, tails));
-            const double error = 4 * X87_CERT_U53_GUARD * (fabs(product) + fabs(first));
-            if (_mm_movemask_epi8(midpoints))
-                return false;
-            // With a zero endpoint the product fits in 48 bits, so a
-            // cancellation to zero here is exact at either precision.
-            if (!VxRoundsToFloat(first, error) && !(first == 0 && (box.Max.x == 0 || box.Min.x == 0)))
-                first = VxBoxFirstX(box, m, _mm_cvtss_f32(base), math);
-        }
-        const __m128 x = _mm_cvtpd_ps(xTail);
-        const __m128 yz = _mm_cvtpd_ps(tails);
-        opposite = _mm_move_ss(_mm_add_ps(base, _mm_shuffle_ps(x, x, _MM_SHUFFLE(2, 1, 0, 2))), _mm_set_ss((float)first));
-        y = _mm_movelh_ps(_mm_cvtpd_ps(yHead), yz);
-        z = _mm_shuffle_ps(_mm_cvtpd_ps(zHead), yz, _MM_SHUFFLE(1, 1, 1, 0));
+        VxBoxCorners24(p, base, _mm_sub_ps(high, low), a, b, c);
+        return true;
     }
+    // Pair the eight stored products. The X coordinate of point 4
+    // also needs an absolute error bound in case the terms cancel.
+    const double dx = double(box.Max.x) - box.Min.x;
+    const double dy = double(box.Max.y) - box.Min.y;
+    const double dz = double(box.Max.z) - box.Min.z;
+    const double product = dx * m[0][0];
+    double first = product + _mm_cvtss_f32(base);
+    const __m128d xTail = _mm_mul_pd(_mm_set1_pd(dx), _mm_cvtps_pd(_mm_shuffle_ps(a, a, _MM_SHUFFLE(0, 0, 2, 1))));
+    const __m128d yHead = _mm_mul_pd(_mm_set1_pd(dy), _mm_cvtps_pd(b));
+    const __m128d zHead = _mm_mul_pd(_mm_set1_pd(dz), _mm_cvtps_pd(c));
+    const __m128d tails = _mm_mul_pd(_mm_set_pd(dz, dy), _mm_cvtps_pd(_mm_unpackhi_ps(b, c)));
+    if (math.fast_64rn) {
+        const __m128i midpoints = _mm_or_si128(VxBoxMidpoints(xTail, yHead), VxBoxMidpoints(zHead, tails));
+        const double error = 4 * X87_CERT_U53_GUARD * (fabs(product) + fabs(first));
+        if (_mm_movemask_epi8(midpoints))
+            return false;
+        // With a zero endpoint the product fits in 48 bits, so a
+        // cancellation to zero here is exact at either precision.
+        if (!VxRoundsToFloat(first, error) && !(first == 0 && (box.Max.x == 0 || box.Min.x == 0)))
+            first = VxBoxFirstX(box, m, _mm_cvtss_f32(base), math);
+    }
+    const __m128 x = _mm_cvtpd_ps(xTail);
+    const __m128 yz = _mm_cvtpd_ps(tails);
+    const __m128 opposite = _mm_move_ss(_mm_add_ps(base, _mm_shuffle_ps(x, x, _MM_SHUFFLE(2, 1, 0, 2))), _mm_set_ss((float)first));
+    const __m128 y = _mm_movelh_ps(_mm_cvtpd_ps(yHead), yz);
+    const __m128 z = _mm_shuffle_ps(_mm_cvtpd_ps(zHead), yz, _MM_SHUFFLE(1, 1, 1, 0));
     VxBoxFace(p, base, y, z);
     VxBoxFace(p + 4, opposite, y, z);
     return true;
 }
 #endif
 
-void VxBbox::TransformTo(VxVector *p, const VxMatrix &m) const {
-    const VxProductMode mode = VxGetProductMode();
-    const x87_ctx_t math = x87_ctx_from_cw(VxGetFPUControlWord());
+void VxTransformBox(VxVector *p, const VxBbox &box, const VxMatrix &m, XWORD word, VxProductMode mode) {
+    const x87_ctx_t math = x87_ctx_from_cw(word);
 #if defined(VX_SIMD_SSE2)
-    if (mode != VX_PRODUCT_SOFTWARE && math.round == X87_ROUND_NEAREST && VxBoxCorners(p, *this, m, math))
+    if (mode != VX_PRODUCT_SOFTWARE && math.round == X87_ROUND_NEAREST && VxBoxCorners(p, box, m, math))
         return;
 #endif
-    VxTransformVector(p, m, &Min, true, mode);
-    VxBoxCornersExtended(p, *this, m, math);
+    VxTransformVector(p, m, &box.Min, true, mode);
+    VxBoxCornersExtended(p, box, m, math);
+}
+
+void VxBbox::TransformTo(VxVector *p, const VxMatrix &m) const {
+#if defined(VX_MATH_USE_AVX2)
+    const int mode = VxFloat80Mode();
+    if (mode == VX_SIMD_MODE_AVX2)
+        return VxBoxCornersAVX2(*this, p, m);
+    if (mode == VX_SIMD_MODE_NONE)
+        return VxTransformBox(p, *this, m, VxGetFPUControlWord(), VX_PRODUCT_SOFTWARE);
+#endif
+    VxTransformBox(p, *this, m, VxGetFPUControlWord(), VxGetProductMode());
 }
 
 // The original batches multiply the vector first. Translation is added

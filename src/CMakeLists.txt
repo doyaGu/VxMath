@@ -274,6 +274,9 @@ function(vx_configure_target TARGET_NAME)
 
     if (VX_SIMD_AVX2)
         target_compile_definitions(${TARGET_NAME} PRIVATE VX_SIMD_AVX2=1)
+        if (VXMATH_ENABLE_X87_EMULATION AND VXMATH_TARGET_IS_X86 AND VXMATH_EFFECTIVE_SIMD_PROVIDER STREQUAL "NATIVE")
+            vx_add_float80_avx2(${TARGET_NAME})
+        endif ()
     endif ()
 
 endfunction()

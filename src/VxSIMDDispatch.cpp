@@ -199,6 +199,9 @@ static int ResolveSIMDMode(int requestedMode, const VxSIMDFeatures &features) {
 static void RebuildAllLocked(VxSIMDDispatchState &state) {
     const int effectiveMode = VxAtomicLoadInt(&state.effectiveMode);
     VxMathDispatchRebuild(effectiveMode);
+#if defined(VX_MATH_AVX2)
+    VxFloat80MathDispatchRebuild(effectiveMode);
+#endif
     VxDistanceDispatchRebuild(effectiveMode);
     VxIntersectDispatchRebuild(effectiveMode);
     VxGraphicDispatchRebuild(effectiveMode);

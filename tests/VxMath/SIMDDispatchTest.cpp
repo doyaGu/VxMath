@@ -7,6 +7,7 @@
 #include <random>
 
 #include "VxMath.h"
+#include "VxFPUControlWord.h"
 #include "FloatStorageReference.h"
 
 #if defined(VX_SIMD_USE_SIMDE)
@@ -623,6 +624,44 @@ TEST(SIMDDispatchTest, MultiplyMatrixVectorManyMatchesScalarWithStrideAndTail) {
         EXPECT_EQ(expected[i].v.z, output[i].v.z);
         EXPECT_FLOAT_EQ(output[i].pad, -777.0f);
     }
+}
+
+TEST(SIMDDispatchTest, FullMatrixAndBoxCornersMatchAcrossBackends) {
+    const int previous = VxGetSIMDOverride();
+    const XWORD word = VxGetFPUControlWord();
+    const XWORD precision[] = {0x007f, 0x027f, 0x037f};
+    const int modes[] = {VX_SIMD_MODE_SSE2, VX_SIMD_MODE_AVX2, VX_SIMD_MODE_AUTO};
+    const VxBbox box(VxVector(-0.125f, -1.1f, 0.75f), VxVector(2.7f, 3.1f, 5.6f));
+    VxMatrix a, b;
+    a[0].Set(1.1f, 2, 3, -0.0f);
+    a[1].Set(-1, 3.7f, 5, -0.0f);
+    a[2].Set(2, -2, 7.3f, -0.0f);
+    a[3].Set(-3.1f, 4, 5, -0.0f);
+    b[0].Set(2, -1, 4, 3);
+    b[1].Set(1, 3, -2, 6);
+    b[2].Set(3, 0.5f, 2, 1);
+    b[3].Set(1, 2, 4, 8);
+    for (int i = 0; i < 3; ++i) {
+        VxSetFPUControlWord(precision[i]);
+        EXPECT_TRUE(VxSetSIMDOverride(VX_SIMD_MODE_NONE));
+        VxMatrix expected;
+        VxVector corners[8];
+        Vx3DMultiplyMatrix4(expected, a, b);
+        box.TransformTo(corners, a);
+        for (int j = 0; j < 3; ++j) {
+            SCOPED_TRACE(precision[i]);
+            SCOPED_TRACE(modes[j]);
+            EXPECT_TRUE(VxSetSIMDOverride(modes[j]));
+            VxMatrix product = b;
+            VxVector actual[8];
+            Vx3DMultiplyMatrix4(product, a, product);
+            box.TransformTo(actual, a);
+            EXPECT_EQ(0, memcmp(&expected, &product, sizeof(expected)));
+            EXPECT_EQ(0, memcmp(corners, actual, sizeof(corners)));
+        }
+    }
+    VxSetFPUControlWord(word);
+    EXPECT_TRUE(VxSetSIMDOverride(previous));
 }
 
 TEST(SIMDDispatchTest, MultiplyMatrixVectorSingleMatchesScalarReference) {

@@ -27,6 +27,10 @@ function(vx_add_numerical_library target emulate scalar)
                 "${vx_root}/src/VxFloat80Math.cpp"
                 "${vx_root}/src/VxParameterMath.cpp")
         target_link_libraries(${target} PRIVATE libx87::x87)
+        if (NOT scalar AND (CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64" OR
+                CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND NOT CMAKE_CROSSCOMPILING))
+            vx_add_float80_avx2(${target})
+        endif ()
     else ()
         target_sources(${target} PRIVATE "${vx_root}/src/VxMatrixMath.cpp")
         vx_add_quaternion_math(${target})
