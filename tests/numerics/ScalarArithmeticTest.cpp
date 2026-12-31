@@ -2,6 +2,7 @@
 
 #include "VxFPUControlWord.h"
 #include "VxScalar.h"
+#include "VxBbox.h"
 #include "VxMatrix.h"
 #if VXMATH_ENABLE_X87_EMULATION
 #include "VxFloat80.h"
@@ -48,6 +49,26 @@ TEST_F(ScalarArithmeticTest, VectorOperatorsPreserveTheFirstNaNAndQuietSignaling
     CheckVectorBits(v *= b, bits[0], quiet, bits[2]);
     CheckVectorBits(v /= b, bits[0], quiet, bits[2]);
     CheckVectorBits(VxVector(0, -0.0f, 1) / VxVector(0, 1, -0.0f), 0xffc00000u, 0x80000000u, 0xff800000u);
+}
+
+TEST_F(ScalarArithmeticTest, FullProductSelectsTheHighPairBeforeTheLowPair) {
+    const uint32_t bits[] = {0x7fc01234u, 0xff805678u, 0x7fc04321u, 0xffc00001u};
+    float f[4];
+    memcpy(f, bits, sizeof(f));
+    VxMatrix a, b;
+    a.Clear();
+    b.Clear();
+    a[0][0] = f[0];
+    a[2][0] = f[1];
+    a[3][0] = f[2];
+    b[0].Set(1, 1, 1, 1);
+    b[1].Set(1, 1, f[3], 1);
+    Vx3DMultiplyMatrix4(b, a, b);
+    uint32_t high, left;
+    memcpy(&high, &b[0][0], sizeof(high));
+    memcpy(&left, &b[1][0], sizeof(left));
+    EXPECT_EQ(0xffc05678u, high);
+    EXPECT_EQ(bits[3], left);
 }
 
 TEST_F(ScalarArithmeticTest, PointAndDirectionPreserveTheirStorageBoundaries) {

@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include "VxFloat80.h"
+#include "VxBbox.h"
 #include "VxMatrix.h"
 #include "VxFPUControlWord.h"
 #include "VxParameterMath.h"
@@ -630,6 +631,72 @@ static void CheckParallelBoxes() {
     EXPECT_FALSE(VxOBBOverlap(a, b));
 }
 
+static void CheckFullMatrixProduct() {
+    const uint32_t bits[] = {1u, 0x7f800123u, 0xffc00234u, 0x7fc00345u};
+    float f[4];
+    memcpy(f, bits, sizeof(f));
+    VxMatrix a, b;
+    a.Clear();
+    b.Clear();
+    a[0].Set(1, f[0], FLT_MIN, FLT_MAX);
+    a[1].Set(1.0f / 16777216, 0, 0, -FLT_MAX);
+    a[2][0] = f[1];
+    a[3][0] = f[2];
+    b[0].Set(1, 1, 1, 1);
+    b[1].Set(0.5f, 0.5f, 0, 0);
+    b[2].Set(2, 2, 0, 0);
+    b[3].Set(1, 1, f[3], 1);
+    VxMatrix result;
+    Vx3DMultiplyMatrix4(result, a, b);
+    // The last ADDPS has Z+W as its destination. MULPS starts with B.
+    EXPECT_EQ(0x7fc00123u, FloatBits(result[0][0]));
+    EXPECT_EQ(bits[3], FloatBits(result[3][0]));
+    EXPECT_EQ(1u, FloatBits(result[0][1]));
+    EXPECT_EQ(0x00400000u, FloatBits(result[1][2]));
+    EXPECT_EQ(0xffc00000u, FloatBits(result[2][3]));
+    VxMatrix left = a, right = b;
+    Vx3DMultiplyMatrix4(left, left, b);
+    Vx3DMultiplyMatrix4(right, a, right);
+    EXPECT_EQ(0, memcmp(&result, &left, sizeof(result)));
+    EXPECT_EQ(0, memcmp(&result, &right, sizeof(result)));
+    a[2][0] = a[3][0] = 0;
+    Vx3DMultiplyMatrix4(result, a, b);
+    EXPECT_EQ(0x3f800000u, FloatBits(result[0][0]));
+
+    // Exercise both row pairs without a NaN forcing the software path.
+    // A fused multiply-add leaves -epsilon squared in [2][0]. Summing
+    // left to right instead of in pairs leaves -1 in [0][1].
+    a[0].Set(1 + FLT_EPSILON, 16777216, 3, -0.0f);
+    a[1].Set(-1, 1, 4, -0.0f);
+    a[2].Set(0, -16777216, 5, -0.0f);
+    a[3].Set(0, -1, 6, -0.0f);
+    b[1].Set(0, 0, 1, 0);
+    b[2].Set(1 - FLT_EPSILON, 1, 0, 0);
+    b[3].Set(1, 2, 4, 8);
+    Vx3DMultiplyMatrix4(result, a, b);
+    EXPECT_EQ(0u, FloatBits(result[0][1]));
+    EXPECT_EQ(5, result[1][2]);
+    EXPECT_EQ(0u, FloatBits(result[2][0]));
+    EXPECT_EQ(79, result[3][2]);
+    EXPECT_EQ(0x80000000u, FloatBits(result[3][3]));
+    left = a;
+    right = b;
+    Vx3DMultiplyMatrix4(left, left, b);
+    Vx3DMultiplyMatrix4(right, a, right);
+    EXPECT_EQ(0, memcmp(&result, &left, sizeof(result)));
+    EXPECT_EQ(0, memcmp(&result, &right, sizeof(result)));
+
+    // The last element alone requires gradual underflow.
+    a[3][3] = FLT_MIN;
+    b[3][3] = 0.5f;
+    Vx3DMultiplyMatrix4(result, a, b);
+    EXPECT_EQ(0x00400000u, FloatBits(result[3][3]));
+    a[3][3] = 1;
+    b[3][3] = f[0];
+    Vx3DMultiplyMatrix4(result, a, b);
+    EXPECT_EQ(1u, FloatBits(result[3][3]));
+}
+
 static void CheckUnderflowAtEveryPrecision() {
     const XWORD precision[] = {0x007f, 0x027f, 0x037f};
     for (int mode = 0; mode < 4; ++mode) {
@@ -642,6 +709,7 @@ static void CheckUnderflowAtEveryPrecision() {
             CheckParallelBoxes();
             CheckBatchTransforms();
             CheckTransformNaNs();
+            CheckFullMatrixProduct();
             EXPECT_EQ(word, VxGetFPUControlWord() & 0x0f7f);
         }
     }

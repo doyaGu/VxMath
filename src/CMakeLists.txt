@@ -188,6 +188,8 @@ endif()
 
 if (VXMATH_ENABLE_X87_EMULATION)
     list(APPEND VXMATH_COMMON_SOURCES VxFloat80Math.cpp)
+else ()
+    list(APPEND VXMATH_COMMON_SOURCES VxMatrixMath.cpp)
 endif ()
 
 set(VXMATH_SOURCES

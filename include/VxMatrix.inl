@@ -242,72 +242,6 @@ inline void Vx3DMultiplyMatrixVector4(VxVector4 *ResultVector, const VxMatrix &M
 #endif
 }
 
-#if !VXMATH_ENABLE_X87_EMULATION
-inline void Vx3DRotateVector(VxVector *ResultVector, const VxMatrix &Mat, const VxVector *Vector) {
-#if defined(VX_SIMD_SSE)
-    VxSIMDRotateVectorM(ResultVector, &Mat, Vector);
-#else
-    const double vx = Vector->x, vy = Vector->y, vz = Vector->z;
-    VxVector temp;
-    for (int c = 0; c < 3; ++c) {
-        const double x = vx * Mat[0][c], y = vy * Mat[1][c], z = vz * Mat[2][c];
-        temp[c] = static_cast<float>(x + y + z);
-    }
-    *ResultVector = temp;
-#endif
-}
-#endif
-
-#if !VXMATH_ENABLE_X87_EMULATION
-inline void Vx3DMultiplyMatrixVector(VxVector *ResultVector, const VxMatrix &Mat, const VxVector *Vector) {
-#if defined(VX_SIMD_SSE)
-    VxSIMDMultiplyMatrixVector(ResultVector, &Mat, Vector);
-#else
-    const double vx = Vector->x, vy = Vector->y, vz = Vector->z;
-    VxVector temp;
-    for (int c = 0; c < 3; ++c) {
-        const double x = vx * Mat[0][c], y = vy * Mat[1][c], z = vz * Mat[2][c], translation = Mat[3][c];
-        temp[c] = static_cast<float>(x + y + z + translation);
-    }
-    *ResultVector = temp;
-#endif
-}
-#endif
-
-#if !VXMATH_ENABLE_X87_EMULATION
-inline void Vx3DMultiplyMatrix(VxMatrix &ResultMat, const VxMatrix &MatA, const VxMatrix &MatB) {
-#if defined(VX_SIMD_SSE)
-    VxSIMDMultiplyMatrixM(&ResultMat, &MatA, &MatB);
-#else
-    VxMatrix temp;
-    for (int i = 0; i < 4; i++) {
-        const double bi0 = MatB[i][0], bi1 = MatB[i][1], bi2 = MatB[i][2];
-        for (int j = 0; j < 3; j++)
-            temp[i][j] = VxMatrixAffineSum(double(MatA[0][j]) * bi0,
-                double(MatA[1][j]) * bi1, double(MatA[2][j]) * bi2, i == 3 ? MatA[3][j] : 0.0);
-    }
-    temp[0][3] = 0.0f; temp[1][3] = 0.0f; temp[2][3] = 0.0f; temp[3][3] = 1.0f;
-    ResultMat = temp;
-#endif
-}
-#endif
-
-inline void Vx3DMultiplyMatrix4(VxMatrix &ResultMat, const VxMatrix &MatA, const VxMatrix &MatB) {
-#if defined(VX_SIMD_SSE)
-    VxSIMDMultiplyMatrixM4(&ResultMat, &MatA, &MatB);
-#else
-    VxMatrix temp;
-    for (int i = 0; i < 4; i++) {
-        const float bi0 = MatB[i][0], bi1 = MatB[i][1], bi2 = MatB[i][2], bi3 = MatB[i][3];
-        for (int j = 0; j < 4; j++) {
-            // The original adds pairs, each step a float.
-            temp[i][j] = (MatA[0][j] * bi0 + MatA[1][j] * bi1) + (MatA[2][j] * bi2 + MatA[3][j] * bi3);
-        }
-    }
-    ResultMat = temp;
-#endif
-}
-
 // Keep the determinant in double until the caller stores the result.
 inline double VxMatrixInverseDeterminant(const VxMatrix &Mat) {
     const double a00 = Mat[0][0], a01 = Mat[0][1], a02 = Mat[0][2];
@@ -325,40 +259,6 @@ inline float Vx3DMatrixDeterminant(const VxMatrix &Mat) {
     return static_cast<float>(VxMatrixInverseDeterminant(Mat));
 #endif
 }
-
-#if !VXMATH_ENABLE_X87_EMULATION
-inline void Vx3DInverseMatrix(VxMatrix &InverseMat, const VxMatrix &Mat) {
-#if defined(VX_SIMD_SSE)
-    VxSIMDInverseAffineMatrix(&InverseMat, &Mat);
-#else
-    const double determinant = VxMatrixInverseDeterminant(Mat);
-    if (determinant == 0.0) {
-        return;
-    }
-    double linear[3][3];
-    for (int row = 0; row < 3; ++row) {
-        for (int column = 0; column < 3; ++column) {
-            const int i = (column + 1) % 3, j = (column + 2) % 3;
-            const int k = (row + 1) % 3, l = (row + 2) % 3;
-            linear[row][column] = (double(Mat[i][k]) * Mat[j][l] - double(Mat[i][l]) * Mat[j][k]) / determinant;
-        }
-    }
-
-    VxMatrix temp;
-    temp.SetIdentity();
-    for (int column = 0; column < 3; ++column) {
-        for (int row = 0; row < 3; ++row) {
-            temp[row][column] = static_cast<float>(linear[row][column]);
-        }
-        const double translation = Mat[3][0] * linear[0][column]
-                                 + Mat[3][1] * linear[1][column]
-                                 + Mat[3][2] * linear[2][column];
-        temp[3][column] = static_cast<float>(-translation);
-    }
-    InverseMat = temp;
-#endif
-}
-#endif
 
 inline void Vx3DTransposeMatrix(VxMatrix &Result, const VxMatrix &A) {
 #if defined(VX_SIMD_SSE)
@@ -495,143 +395,12 @@ inline void VxQuaternion::ToEulerAngles(float *eax, float *eay, float *eaz) cons
 
 // ---------- Batch matrix-vector transforms ----------
 
-#if !VXMATH_ENABLE_X87_EMULATION
-inline void Vx3DMultiplyMatrixVectorMany(VxVector *ResultVectors, const VxMatrix &Mat, const VxVector *Vectors, int count, int stride) {
-#if defined(VX_SIMD_SSE)
-    VxSIMDMultiplyMatrixVectorMany(ResultVectors, &Mat, Vectors, count, stride);
-#else
-    if (count <= 0) return;
-    const VxMatrix matrix = Mat;
-    const char *srcPtr = reinterpret_cast<const char *>(Vectors);
-    char *dstPtr = reinterpret_cast<char *>(ResultVectors);
-    for (;;) {
-        Vx3DMultiplyMatrixVector(reinterpret_cast<VxVector *>(dstPtr), matrix, reinterpret_cast<const VxVector *>(srcPtr));
-        if (--count == 0) break;
-        srcPtr += stride;
-        dstPtr += stride;
-    }
-#endif
-}
-
-inline void Vx3DRotateVectorMany(VxVector *ResultVector, const VxMatrix &Mat, const VxVector *Vector, int count, int stride) {
-#if defined(VX_SIMD_SSE)
-    VxSIMDRotateVectorMany(ResultVector, &Mat, Vector, count, stride);
-#else
-    if (count <= 0) return;
-    const double rows[3][3] = {
-        {Mat[0][0], Mat[0][1], Mat[0][2]},
-        {Mat[1][0], Mat[1][1], Mat[1][2]},
-        {Mat[2][0], Mat[2][1], Mat[2][2]}
-    };
-    const char *srcPtr = reinterpret_cast<const char *>(Vector);
-    char *dstPtr = reinterpret_cast<char *>(ResultVector);
-    for (;;) {
-        const VxVector *vec = reinterpret_cast<const VxVector *>(srcPtr);
-        const double vx = vec->x, vy = vec->y, vz = vec->z;
-        VxVector temp;
-        for (int c = 0; c < 3; ++c) {
-            const double x = vx * rows[0][c], y = vy * rows[1][c], z = vz * rows[2][c];
-            temp[c] = static_cast<float>(x + y + z);
-        }
-        *reinterpret_cast<VxVector *>(dstPtr) = temp;
-        if (--count == 0) break;
-        srcPtr += stride;
-        dstPtr += stride;
-    }
-#endif
-}
-
-inline void Vx3DMultiplyMatrixVectorStrided(VxStridedData *Dest, VxStridedData *Src, const VxMatrix &Mat, int count) {
-#if defined(VX_SIMD_SSE)
-    VxSIMDMultiplyMatrixVectorStrided(Dest, Src, &Mat, count);
-#else
-    if (count <= 0 || !Dest || !Src || !Dest->Ptr || !Src->Ptr) return;
-    const unsigned int srcStride = Src->Stride, destStride = Dest->Stride;
-    const char *srcPtr = static_cast<const char *>(Src->Ptr);
-    char *destPtr = static_cast<char *>(Dest->Ptr);
-    const VxMatrix matrix = Mat;
-    for (;;) {
-        Vx3DMultiplyMatrixVector(reinterpret_cast<VxVector *>(destPtr), matrix, reinterpret_cast<const VxVector *>(srcPtr));
-        if (--count == 0) break;
-        srcPtr += srcStride;
-        destPtr += destStride;
-    }
-#endif
-}
-
-inline void Vx3DMultiplyMatrixVector4Strided(VxStridedData *Dest, VxStridedData *Src, const VxMatrix &Mat, int count) {
-#if defined(VX_SIMD_SSE)
-    VxSIMDMultiplyMatrixVector4Strided(Dest, Src, &Mat, count);
-#else
-    if (count <= 0 || !Dest || !Src || !Dest->Ptr || !Src->Ptr) return;
-    const unsigned int srcStride = Src->Stride, destStride = Dest->Stride;
-    const char *srcPtr = static_cast<const char *>(Src->Ptr);
-    char *destPtr = static_cast<char *>(Dest->Ptr);
-    const VxMatrix matrix = Mat;
-    for (;;) {
-        Vx3DMultiplyMatrixVector4(reinterpret_cast<VxVector4 *>(destPtr), matrix, reinterpret_cast<const VxVector *>(srcPtr));
-        if (--count == 0) break;
-        srcPtr += srcStride;
-        destPtr += destStride;
-    }
-#endif
-}
-
-inline void Vx3DRotateVectorStrided(VxStridedData *Dest, VxStridedData *Src, const VxMatrix &Mat, int count) {
-#if defined(VX_SIMD_SSE)
-    VxSIMDRotateVectorStrided(Dest, Src, &Mat, count);
-#else
-    if (count <= 0 || !Dest || !Src || !Dest->Ptr || !Src->Ptr) return;
-    const unsigned int srcStride = Src->Stride, destStride = Dest->Stride;
-    const double rows[3][3] = {
-        {Mat[0][0], Mat[0][1], Mat[0][2]},
-        {Mat[1][0], Mat[1][1], Mat[1][2]},
-        {Mat[2][0], Mat[2][1], Mat[2][2]}
-    };
-    const char *srcPtr = static_cast<const char *>(Src->Ptr);
-    char *dstPtr = static_cast<char *>(Dest->Ptr);
-    for (;;) {
-        const VxVector *vec = reinterpret_cast<const VxVector *>(srcPtr);
-        const double vx = vec->x, vy = vec->y, vz = vec->z;
-        VxVector temp;
-        for (int c = 0; c < 3; ++c) {
-            const double x = vx * rows[0][c], y = vy * rows[1][c], z = vz * rows[2][c];
-            temp[c] = static_cast<float>(x + y + z);
-        }
-        *reinterpret_cast<VxVector *>(dstPtr) = temp;
-        if (--count == 0) break;
-        srcPtr += srcStride;
-        dstPtr += destStride;
-    }
-#endif
-}
-#endif
-
 // ---------- Matrix rotation / Euler builders ----------
 
 inline float VxMatrixOriginCoordinate(float origin, float a, float x, float b, float y, float c, float z) {
     const double offset = double(a) * x + double(b) * y + double(c) * z;
     return static_cast<float>(origin - offset);
 }
-
-#if !VXMATH_ENABLE_X87_EMULATION
-inline void Vx3DMatrixFromRotation(VxMatrix &ResultMat, const VxVector &Vector, float Angle) {
-    float c, s;
-    VxRotationSinCos(Angle, s, c);
-    const float t = 1.0f - c;
-    VxVector axis = Vector;
-    VxNormalizeRotationAxis(axis);
-    const float x = axis.x, y = axis.y, z = axis.z;
-    const float xx=x*x, yy=y*y, zz=z*z;
-    const float xy=x*y, xz=x*z, yz=y*z;
-    const float xs=x*s, ys=y*s, zs=z*s;
-    const float xyt=xy*t, xzt=xz*t, yzt=yz*t;
-    ResultMat[0][0] = (1.0f-xx)*c+xx; ResultMat[0][1] = xyt-zs; ResultMat[0][2] = xzt+ys; ResultMat[0][3] = 0.0f;
-    ResultMat[1][0] = xyt+zs; ResultMat[1][1] = (1.0f-yy)*c+yy; ResultMat[1][2] = yzt-xs; ResultMat[1][3] = 0.0f;
-    ResultMat[2][0] = xzt-ys; ResultMat[2][1] = yzt+xs; ResultMat[2][2] = (1.0f-zz)*c+zz; ResultMat[2][3] = 0.0f;
-    ResultMat[3][0] = 0.0f;    ResultMat[3][1] = 0.0f;    ResultMat[3][2] = 0.0f;    ResultMat[3][3] = 1.0f;
-}
-#endif
 
 inline void Vx3DMatrixFromRotationAndOrigin(VxMatrix &ResultMat, const VxVector &Vector, const VxVector &Origin, float Angle) {
     VxMatrix rotation;
@@ -647,22 +416,6 @@ inline void Vx3DMatrixFromRotationAndOrigin(VxMatrix &ResultMat, const VxVector 
     ResultMat[0][3] = ResultMat[1][3] = ResultMat[2][3] = 0.0f;
     ResultMat[3][3] = 1.0f;
 }
-
-#if !VXMATH_ENABLE_X87_EMULATION
-inline void Vx3DMatrixFromEulerAngles(VxMatrix &Mat, float eax, float eay, float eaz) {
-    float cx, sx, cy, sy, cz, sz;
-    if (fabsf(eax) <= 1e-8f) { cx = 1.0f; sx = 0.0f; } else { VxRotationSinCos(eax, sx, cx); }
-    if (fabsf(eay) <= 1e-8f) { cy = 1.0f; sy = 0.0f; } else { VxRotationSinCos(eay, sy, cy); }
-    if (fabsf(eaz) <= 1e-8f) { cz = 1.0f; sz = 0.0f; } else { VxRotationSinCos(eaz, sz, cz); }
-    // 0x2429B280 stores the x/z products before multiplying by sin(y).
-    // Reassociation changes overflow and zero products for large angles.
-    const float cxcz=cx*cz, cxsz=cx*sz, sxcz=sx*cz, sxsz=sx*sz;
-    Mat[0][0] = cz*cy;            Mat[0][1] = sz*cy;            Mat[0][2] = -sy;    Mat[0][3] = 0.0f;
-    Mat[1][0] = sxcz*sy - cxsz;   Mat[1][1] = sxsz*sy + cxcz;   Mat[1][2] = sx*cy;  Mat[1][3] = 0.0f;
-    Mat[2][0] = cxcz*sy + sxsz;   Mat[2][1] = cxsz*sy - sxcz;   Mat[2][2] = cx*cy;  Mat[2][3] = 0.0f;
-    Mat[3][0] = 0.0f;              Mat[3][1] = 0.0f;              Mat[3][2] = 0.0f;   Mat[3][3] = 1.0f;
-}
-#endif
 
 inline void Vx3DMatrixToEulerAngles(const VxMatrix &Mat, float *eax, float *eay, float *eaz) {
     const float m00=Mat[0][0], m01=Mat[0][1], m02=Mat[0][2];
@@ -1249,33 +1002,39 @@ VX_SIMD_INLINE void VxSIMDInverseAffineMatrix(VxMatrix *result, const VxMatrix *
     *result = temp;
 }
 
+template <bool full>
+static VX_SIMD_INLINE bool VxSIMDMatrixProduct(VxMatrix &result, const VxMatrix &a, const VxMatrix &b) {
+    const __m128 a0 = _mm_loadu_ps(a[0]), a1 = _mm_loadu_ps(a[1]);
+    const __m128 a2 = _mm_loadu_ps(a[2]), a3 = _mm_loadu_ps(a[3]);
+    __m128 rows[4];
+    for (int r = 0; r < 4; ++r) {
+        const __m128 row = _mm_loadu_ps(b[r]);
+        const __m128 x = _mm_mul_ps(a0, _mm_shuffle_ps(row, row, 0));
+        const __m128 y = _mm_mul_ps(a1, _mm_shuffle_ps(row, row, 0x55));
+        const __m128 z = _mm_mul_ps(a2, _mm_shuffle_ps(row, row, 0xaa));
+        const __m128 xy = _mm_add_ps(x, y);
+        if (full) {
+            const __m128 w = _mm_mul_ps(a3, _mm_shuffle_ps(row, row, 0xff));
+            rows[r] = _mm_add_ps(_mm_add_ps(z, w), xy);
+        } else {
+            rows[r] = r == 3 ? _mm_add_ps(_mm_add_ps(z, a3), xy) : _mm_add_ps(xy, z);
+        }
+    }
+    if (!full)
+        rows[3] = _mm_shuffle_ps(rows[3], _mm_unpackhi_ps(rows[3], _mm_set1_ps(1.0f)), _MM_SHUFFLE(1, 0, 1, 0));
+    // Native NaN selection depends on the instruction order and host.
+    const __m128 first = _mm_cmpunord_ps(rows[0], rows[1]);
+    const __m128 last = _mm_cmpunord_ps(rows[2], rows[3]);
+    if (_mm_movemask_ps(_mm_or_ps(first, last)))
+        return false;
+    // A full product can alias either input, including on the NaN fallback.
+    for (int r = 0; r < 4; ++r)
+        _mm_storeu_ps(&result[r].x, rows[r]);
+    return true;
+}
+
 VX_SIMD_INLINE void VxSIMDMultiplyMatrixM4(VxMatrix *result, const VxMatrix *a, const VxMatrix *b) noexcept {
-    const float *ap = static_cast<const float *>(static_cast<const void *>(*a));
-    const float *bp = static_cast<const float *>(static_cast<const void *>(*b));
-
-    const __m128 a0 = _mm_loadu_ps(ap + 0);
-    const __m128 a1 = _mm_loadu_ps(ap + 4);
-    const __m128 a2 = _mm_loadu_ps(ap + 8);
-    const __m128 a3 = _mm_loadu_ps(ap + 12);
-
-    VxMatrix temp;
-    VxMatrix *out = ((result == a) || (result == b)) ? &temp : result;
-    for (int i = 0; i < 4; ++i) {
-        const __m128 bRow = _mm_loadu_ps(bp + i * 4);
-        const __m128 b_x = _mm_shuffle_ps(bRow, bRow, _MM_SHUFFLE(0, 0, 0, 0));
-        const __m128 b_y = _mm_shuffle_ps(bRow, bRow, _MM_SHUFFLE(1, 1, 1, 1));
-        const __m128 b_z = _mm_shuffle_ps(bRow, bRow, _MM_SHUFFLE(2, 2, 2, 2));
-        const __m128 b_w = _mm_shuffle_ps(bRow, bRow, _MM_SHUFFLE(3, 3, 3, 3));
-
-        // The original adds pairs, each step a float.
-        const __m128 lo = _mm_add_ps(_mm_mul_ps(a0, b_x), _mm_mul_ps(a1, b_y));
-        const __m128 hi = _mm_add_ps(_mm_mul_ps(a2, b_z), _mm_mul_ps(a3, b_w));
-        _mm_storeu_ps(&(*out)[i][0], _mm_add_ps(lo, hi));
-    }
-
-    if (out != result) {
-        *result = *out;
-    }
+    Vx3DMultiplyMatrix4(*result, *a, *b);
 }
 
 VX_SIMD_INLINE void VxSIMDTransposeMatrixM(VxMatrix *result, const VxMatrix *a) noexcept {
@@ -1355,12 +1114,13 @@ VX_SIMD_INLINE void VxSIMDRotateVectorM(VxVector *result, const VxMatrix *mat, c
     VxSIMDStoreFloat3(&result->x, _mm_movelh_ps(parts[0], parts[1]));
 }
 
-#if VXMATH_ENABLE_X87_EMULATION
 VX_SIMD_INLINE void VxSIMDMultiplyMatrixVectorMany(VxVector *resultVectors, const VxMatrix *mat, const VxVector *vectors, int count, int stride) noexcept {
+    if (count <= 0) return;
     Vx3DMultiplyMatrixVectorMany(resultVectors, *mat, vectors, count, stride);
 }
 
 VX_SIMD_INLINE void VxSIMDRotateVectorMany(VxVector *resultVectors, const VxMatrix *mat, const VxVector *vectors, int count, int stride) noexcept {
+    if (count <= 0) return;
     Vx3DRotateVectorMany(resultVectors, *mat, vectors, count, stride);
 }
 
@@ -1381,160 +1141,6 @@ VX_SIMD_INLINE void VxSIMDRotateVectorStrided(VxStridedData *dest, const VxStrid
     VxStridedData input = *src;
     Vx3DRotateVectorStrided(dest, &input, *mat, count);
 }
-#else
-VX_SIMD_INLINE void VxSIMDMultiplyMatrixVectorMany(VxVector *resultVectors, const VxMatrix *mat, const VxVector *vectors, int count, int stride) noexcept {
-    if (count <= 0) return;
-    const __m128d rows[4][2] = {
-        {_mm_cvtps_pd(_mm_loadu_ps(&(*mat)[0][0])), _mm_set_pd(0.0, double((*mat)[0][2]))},
-        {_mm_cvtps_pd(_mm_loadu_ps(&(*mat)[1][0])), _mm_set_pd(0.0, double((*mat)[1][2]))},
-        {_mm_cvtps_pd(_mm_loadu_ps(&(*mat)[2][0])), _mm_set_pd(0.0, double((*mat)[2][2]))},
-        {_mm_cvtps_pd(_mm_loadu_ps(&(*mat)[3][0])), _mm_set_pd(0.0, double((*mat)[3][2]))}
-    };
-    const char *srcPtr = reinterpret_cast<const char *>(vectors);
-    char *dstPtr = reinterpret_cast<char *>(resultVectors);
-    for (;;) {
-        const VxVector *srcVec = reinterpret_cast<const VxVector *>(srcPtr);
-        VxVector *dstVec = reinterpret_cast<VxVector *>(dstPtr);
-        const __m128d vx = _mm_set1_pd(double(srcVec->x)), vy = _mm_set1_pd(double(srcVec->y)), vz = _mm_set1_pd(double(srcVec->z));
-        __m128 parts[2];
-        for (int half = 0; half < 2; ++half) {
-            const __m128d x = _mm_mul_pd(rows[0][half], vx), y = _mm_mul_pd(rows[1][half], vy), z = _mm_mul_pd(rows[2][half], vz);
-            const __m128d sum = _mm_add_pd(_mm_add_pd(_mm_add_pd(x, y), z), rows[3][half]);
-            parts[half] = _mm_cvtpd_ps(sum);
-        }
-        VxSIMDStoreFloat3(&dstVec->x, _mm_movelh_ps(parts[0], parts[1]));
-        if (--count == 0) break;
-        srcPtr += stride;
-        dstPtr += stride;
-    }
-}
-
-VX_SIMD_INLINE void VxSIMDRotateVectorMany(VxVector *resultVectors, const VxMatrix *mat, const VxVector *vectors, int count, int stride) noexcept {
-    if (count <= 0) return;
-    const __m128d rows[3][2] = {
-        {_mm_cvtps_pd(_mm_loadu_ps(&(*mat)[0][0])), _mm_set_pd(0.0, double((*mat)[0][2]))},
-        {_mm_cvtps_pd(_mm_loadu_ps(&(*mat)[1][0])), _mm_set_pd(0.0, double((*mat)[1][2]))},
-        {_mm_cvtps_pd(_mm_loadu_ps(&(*mat)[2][0])), _mm_set_pd(0.0, double((*mat)[2][2]))}
-    };
-    const char *srcPtr = reinterpret_cast<const char *>(vectors);
-    char *dstPtr = reinterpret_cast<char *>(resultVectors);
-    for (;;) {
-        const VxVector *srcVec = reinterpret_cast<const VxVector *>(srcPtr);
-        VxVector *dstVec = reinterpret_cast<VxVector *>(dstPtr);
-        const __m128d vx = _mm_set1_pd(double(srcVec->x)), vy = _mm_set1_pd(double(srcVec->y)), vz = _mm_set1_pd(double(srcVec->z));
-        __m128 parts[2];
-        for (int half = 0; half < 2; ++half) {
-            const __m128d x = _mm_mul_pd(rows[0][half], vx), y = _mm_mul_pd(rows[1][half], vy), z = _mm_mul_pd(rows[2][half], vz);
-            const __m128d sum = _mm_add_pd(_mm_add_pd(x, y), z);
-            parts[half] = _mm_cvtpd_ps(sum);
-        }
-        VxSIMDStoreFloat3(&dstVec->x, _mm_movelh_ps(parts[0], parts[1]));
-        if (--count == 0) break;
-        srcPtr += stride;
-        dstPtr += stride;
-    }
-}
-
-VX_SIMD_INLINE void VxSIMDMultiplyMatrixVectorStrided(VxStridedData *dest, const VxStridedData *src, const VxMatrix *mat, int count) noexcept {
-    if (count <= 0 || !dest || !src || !dest->Ptr || !src->Ptr) return;
-    const unsigned int srcStride = src->Stride, destStride = dest->Stride;
-    const char *srcPtr = static_cast<const char *>(src->Ptr);
-    char *destPtr = static_cast<char *>(dest->Ptr);
-    if (srcStride == sizeof(VxVector) && destStride == sizeof(VxVector)) {
-        VxSIMDMultiplyMatrixVectorMany(
-            reinterpret_cast<VxVector *>(destPtr),
-            mat,
-            reinterpret_cast<const VxVector *>(srcPtr),
-            count,
-            static_cast<int>(sizeof(VxVector)));
-        return;
-    }
-
-    const __m128d rows[4][2] = {
-        {_mm_cvtps_pd(_mm_loadu_ps(&(*mat)[0][0])), _mm_set_pd(0.0, double((*mat)[0][2]))},
-        {_mm_cvtps_pd(_mm_loadu_ps(&(*mat)[1][0])), _mm_set_pd(0.0, double((*mat)[1][2]))},
-        {_mm_cvtps_pd(_mm_loadu_ps(&(*mat)[2][0])), _mm_set_pd(0.0, double((*mat)[2][2]))},
-        {_mm_cvtps_pd(_mm_loadu_ps(&(*mat)[3][0])), _mm_set_pd(0.0, double((*mat)[3][2]))}
-    };
-    for (;;) {
-        const VxVector *srcVec = reinterpret_cast<const VxVector *>(srcPtr);
-        VxVector *dstVec = reinterpret_cast<VxVector *>(destPtr);
-        const __m128d vx = _mm_set1_pd(double(srcVec->x)), vy = _mm_set1_pd(double(srcVec->y)), vz = _mm_set1_pd(double(srcVec->z));
-        __m128 parts[2];
-        for (int half = 0; half < 2; ++half) {
-            const __m128d x = _mm_mul_pd(rows[0][half], vx), y = _mm_mul_pd(rows[1][half], vy), z = _mm_mul_pd(rows[2][half], vz);
-            const __m128d sum = _mm_add_pd(_mm_add_pd(_mm_add_pd(x, y), z), rows[3][half]);
-            parts[half] = _mm_cvtpd_ps(sum);
-        }
-        VxSIMDStoreFloat3(&dstVec->x, _mm_movelh_ps(parts[0], parts[1]));
-        if (--count == 0) break;
-        srcPtr += srcStride;
-        destPtr += destStride;
-    }
-}
-
-VX_SIMD_INLINE void VxSIMDMultiplyMatrixVector4Strided(VxStridedData *dest, const VxStridedData *src, const VxMatrix *mat, int count) noexcept {
-    if (count <= 0 || !dest || !src || !dest->Ptr || !src->Ptr) return;
-    const unsigned int srcStride = src->Stride, destStride = dest->Stride;
-    const char *srcPtr = static_cast<const char *>(src->Ptr);
-    char *destPtr = static_cast<char *>(dest->Ptr);
-    __m128d rows[4][2];
-    for (int r = 0; r < 4; ++r) {
-        const __m128 row = _mm_loadu_ps(&(*mat)[r][0]);
-        rows[r][0] = _mm_cvtps_pd(row);
-        rows[r][1] = _mm_cvtps_pd(_mm_movehl_ps(row, row));
-    }
-    for (;;) {
-        const VxVector *srcVec = reinterpret_cast<const VxVector *>(srcPtr);
-        VxVector4 *dstVec = reinterpret_cast<VxVector4 *>(destPtr);
-        const __m128d vx = _mm_set1_pd(double(srcVec->x)), vy = _mm_set1_pd(double(srcVec->y)), vz = _mm_set1_pd(double(srcVec->z));
-        __m128 parts[2];
-        for (int half = 0; half < 2; ++half) {
-            const __m128d x = _mm_mul_pd(rows[0][half], vx), y = _mm_mul_pd(rows[1][half], vy), z = _mm_mul_pd(rows[2][half], vz);
-            const __m128d sum = _mm_add_pd(_mm_add_pd(_mm_add_pd(x, y), z), rows[3][half]);
-            parts[half] = _mm_cvtpd_ps(sum);
-        }
-        VxSIMDStoreFloat4(&dstVec->x, _mm_movelh_ps(parts[0], parts[1]));
-        if (--count == 0) break;
-        srcPtr += srcStride;
-        destPtr += destStride;
-    }
-}
-
-VX_SIMD_INLINE void VxSIMDRotateVectorStrided(VxStridedData *dest, const VxStridedData *src, const VxMatrix *mat, int count) noexcept {
-    if (count <= 0 || !dest || !src || !dest->Ptr || !src->Ptr) return;
-    const unsigned int srcStride = src->Stride, destStride = dest->Stride;
-    const char *source = static_cast<const char *>(src->Ptr);
-    char *destination = static_cast<char *>(dest->Ptr);
-    if (srcStride == sizeof(VxVector) && destStride == sizeof(VxVector)) {
-        VxSIMDRotateVectorMany(reinterpret_cast<VxVector *>(destination), mat,
-                              reinterpret_cast<const VxVector *>(source), count, sizeof(VxVector));
-        return;
-    }
-    const __m128d rows[3][2] = {
-        {_mm_cvtps_pd(_mm_loadu_ps(&(*mat)[0][0])), _mm_set_pd(0.0, double((*mat)[0][2]))},
-        {_mm_cvtps_pd(_mm_loadu_ps(&(*mat)[1][0])), _mm_set_pd(0.0, double((*mat)[1][2]))},
-        {_mm_cvtps_pd(_mm_loadu_ps(&(*mat)[2][0])), _mm_set_pd(0.0, double((*mat)[2][2]))}
-    };
-    const char *srcPtr = source;
-    char *dstPtr = destination;
-    for (;;) {
-        const VxVector *srcVec = reinterpret_cast<const VxVector *>(srcPtr);
-        VxVector *dstVec = reinterpret_cast<VxVector *>(dstPtr);
-        const __m128d vx = _mm_set1_pd(double(srcVec->x)), vy = _mm_set1_pd(double(srcVec->y)), vz = _mm_set1_pd(double(srcVec->z));
-        __m128 parts[2];
-        for (int half = 0; half < 2; ++half) {
-            const __m128d x = _mm_mul_pd(rows[0][half], vx), y = _mm_mul_pd(rows[1][half], vy), z = _mm_mul_pd(rows[2][half], vz);
-            const __m128d sum = _mm_add_pd(_mm_add_pd(x, y), z);
-            parts[half] = _mm_cvtpd_ps(sum);
-        }
-        VxSIMDStoreFloat3(&dstVec->x, _mm_movelh_ps(parts[0], parts[1]));
-        if (--count == 0) break;
-        srcPtr += srcStride;
-        dstPtr += destStride;
-    }
-}
-#endif
 
 #endif // VX_SIMD_SSE
 

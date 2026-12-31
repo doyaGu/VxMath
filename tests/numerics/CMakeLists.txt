@@ -11,6 +11,7 @@ target_compile_definitions(ScalarNativeTest PRIVATE VX_LIB VXMATH_ENABLE_X87_EMU
 add_test(NAME ScalarNativeTest COMMAND ScalarNativeTest)
 
 include("${vx_root}/cmake/VxScalar.cmake")
+include("${vx_root}/cmake/VxQuaternion.cmake")
 add_subdirectory("${vx_root}/deps/libx87" libx87)
 
 set(vx_environment_sources "${vx_root}/src/VxFPUControlWord.cpp")
@@ -26,6 +27,9 @@ function(vx_add_numerical_library target emulate scalar)
                 "${vx_root}/src/VxFloat80Math.cpp"
                 "${vx_root}/src/VxParameterMath.cpp")
         target_link_libraries(${target} PRIVATE libx87::x87)
+    else ()
+        target_sources(${target} PRIVATE "${vx_root}/src/VxMatrixMath.cpp")
+        vx_add_quaternion_math(${target})
     endif ()
     target_include_directories(${target} PUBLIC "${vx_root}/include")
     target_compile_features(${target} PUBLIC cxx_std_17)
