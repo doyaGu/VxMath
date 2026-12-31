@@ -330,6 +330,131 @@ void Vx3DMultiplyMatrixVector(VxVector *out, const VxMatrix &m, const VxVector *
     VxTransformVector(out, m, in, true, VxGetProductMode());
 }
 
+// FLD quiets a signaling NaN. A memory operand of FSUB, FMUL or FADD
+// retains its signaling bit until the arithmetic instruction.
+static x87_float80_t VxBoxOperand(float value) {
+    x87_float80_t operand = x87_from_f32(value);
+    const uint32_t magnitude = VxFloatMagnitudeBits(value);
+    if (magnitude > 0x7f800000u && magnitude < 0x7fc00000u)
+        operand.sig &= ~(UINT64_C(1) << 62);
+    return operand;
+}
+
+static X87_CERT_COLD_NOINLINE void VxBoxCornersExtended(VxVector *p, const VxBbox &box,
+                                                        const VxMatrix &m, x87_ctx_t math) {
+    x87_float80_t size[3];
+    for (int i = 0; i < 3; ++i)
+        size[i] = x87_sub(math, x87_from_f32(box.Max[i]), VxBoxOperand(box.Min[i]));
+    for (int i = 0; i < 3; ++i) {
+        // Only the first component of the X edge stays in its register.
+        x87_float80_t x = x87_mul(math, size[0], VxBoxOperand(m[0][i]));
+        if (i != 0)
+            x = x87_round_f32(math, x);
+        const x87_float80_t y = x87_round_f32(math, x87_mul(math, size[1], VxBoxOperand(m[1][i])));
+        const x87_float80_t z = x87_round_f32(math, x87_mul(math, size[2], VxBoxOperand(m[2][i])));
+        p[4][i] = x87_to_f32(math, x87_add(math, x, VxBoxOperand(p[0][i])));
+        for (int j = 0; j < 8; j += 4) {
+            const x87_float80_t base = VxBoxOperand(p[j][i]);
+            p[j + 1][i] = x87_to_f32(math, x87_add(math, z, base));
+            p[j + 2][i] = x87_to_f32(math, x87_add(math, y, base));
+            p[j + 3][i] = x87_to_f32(math, x87_add(math, y, x87_from_f32(p[j + 1][i])));
+        }
+    }
+}
+
+#if defined(VX_SIMD_SSE2)
+// The extents and products must fit the float exponent range even at
+// 24-bit precision. A nonzero difference is at least 2^-62 here.
+static inline __m128i VxBoxRange(__m128 a, __m128 b) {
+    const __m128i x = _mm_slli_epi32(_mm_castps_si128(a), 1);
+    const __m128i y = _mm_slli_epi32(_mm_castps_si128(b), 1);
+    // Check eight magnitudes at once. Saturating the full encodings for
+    // the zero test keeps even the smallest subnormal distinct from zero.
+    const __m128i bits = _mm_packs_epi32(_mm_srli_epi32(x, 17), _mm_srli_epi32(y, 17));
+    const __m128i zero = _mm_cmpeq_epi16(_mm_packs_epi32(x, y), _mm_setzero_si128());
+    const int minimum = VxProductMinimum >> 16;
+    const int limit = 0x5d80; // 2^60
+    const __m128i offset = _mm_add_epi16(bits, _mm_set1_epi16(-INT16_MIN - minimum));
+    return _mm_or_si128(zero, _mm_cmplt_epi16(offset, _mm_set1_epi16(INT16_MIN + limit - minimum)));
+}
+
+// A double has 29 more significand bits than a float. The two
+// rounded operations differ from the extended product by less than
+// four double ulps. Only products close to a float midpoint need a retry.
+static inline __m128i VxBoxMidpoints(__m128d a, __m128d b) {
+    const __m128i low = _mm_castps_si128(_mm_shuffle_ps(_mm_castpd_ps(a), _mm_castpd_ps(b), _MM_SHUFFLE(2, 0, 2, 0)));
+    const __m128i distance = _mm_sub_epi32(low, _mm_set1_epi32(0x10000000 - 4));
+    return _mm_cmplt_epi32(_mm_and_si128(distance, _mm_set1_epi32(0x1fffffff)), _mm_set1_epi32(9));
+}
+
+// Cancellation at point 4 does not affect any of the stored products.
+static X87_CERT_COLD_NOINLINE float VxBoxFirstX(const VxBbox &box, const VxMatrix &m, float base, x87_ctx_t math) {
+    const x87_float80_t dx = x87_sub(math, x87_from_f32(box.Max.x), x87_from_f32(box.Min.x));
+    const x87_float80_t x = x87_mul(math, dx, x87_from_f32(m[0][0]));
+    return x87_to_f32(math, x87_add(math, x, x87_from_f32(base)));
+}
+
+static bool VxBoxCorners(VxVector *p, const VxBbox &box, const VxMatrix &m, x87_ctx_t math) {
+    const __m128 low = VxSIMDLoadFloat3(&box.Min.x), high = VxSIMDLoadFloat3(&box.Max.x);
+    const __m128 a = _mm_loadu_ps(m[0]), b = _mm_loadu_ps(m[1]);
+    const __m128 c = _mm_loadu_ps(m[2]), t = _mm_loadu_ps(m[3]);
+    const __m128i rows = _mm_and_si128(VxBoxRange(a, b), VxBoxRange(c, t));
+    const __m128i valid = _mm_and_si128(VxBoxRange(low, high), rows);
+    if (_mm_movemask_epi8(valid) != 0xffff)
+        return false;
+
+    const __m128 base = _mm_add_ps(VxTransformXYZ(a, b, c, &box.Min), t);
+    __m128 opposite, y, z;
+    if (math.prec == X87_PREC_24) {
+        const __m128 size = _mm_sub_ps(high, low);
+        opposite = _mm_add_ps(base, _mm_mul_ps(a, _mm_shuffle_ps(size, size, 0)));
+        y = _mm_mul_ps(b, _mm_shuffle_ps(size, size, 0x55));
+        z = _mm_mul_ps(c, _mm_shuffle_ps(size, size, 0xaa));
+    } else {
+        // Pair the eight stored products. The X coordinate of point 4
+        // also needs an absolute error bound in case the terms cancel.
+        const double dx = double(box.Max.x) - box.Min.x;
+        const double dy = double(box.Max.y) - box.Min.y;
+        const double dz = double(box.Max.z) - box.Min.z;
+        const double product = dx * m[0][0];
+        double first = product + _mm_cvtss_f32(base);
+        const __m128d xTail = _mm_mul_pd(_mm_set1_pd(dx), _mm_cvtps_pd(_mm_shuffle_ps(a, a, _MM_SHUFFLE(0, 0, 2, 1))));
+        const __m128d yHead = _mm_mul_pd(_mm_set1_pd(dy), _mm_cvtps_pd(b));
+        const __m128d zHead = _mm_mul_pd(_mm_set1_pd(dz), _mm_cvtps_pd(c));
+        const __m128d tails = _mm_mul_pd(_mm_set_pd(dz, dy), _mm_cvtps_pd(_mm_unpackhi_ps(b, c)));
+        if (math.fast_64rn) {
+            const __m128i midpoints = _mm_or_si128(VxBoxMidpoints(xTail, yHead), VxBoxMidpoints(zHead, tails));
+            const double error = 4 * X87_CERT_U53_GUARD * (fabs(product) + fabs(first));
+            if (_mm_movemask_epi8(midpoints))
+                return false;
+            // With a zero endpoint the product fits in 48 bits, so a
+            // cancellation to zero here is exact at either precision.
+            if (!VxRoundsToFloat(first, error) && !(first == 0 && (box.Max.x == 0 || box.Min.x == 0)))
+                first = VxBoxFirstX(box, m, _mm_cvtss_f32(base), math);
+        }
+        const __m128 x = _mm_cvtpd_ps(xTail);
+        const __m128 yz = _mm_cvtpd_ps(tails);
+        opposite = _mm_move_ss(_mm_add_ps(base, _mm_shuffle_ps(x, x, _MM_SHUFFLE(2, 1, 0, 2))), _mm_set_ss((float)first));
+        y = _mm_movelh_ps(_mm_cvtpd_ps(yHead), yz);
+        z = _mm_shuffle_ps(_mm_cvtpd_ps(zHead), yz, _MM_SHUFFLE(1, 1, 1, 0));
+    }
+    VxBoxFace(p, base, y, z);
+    VxBoxFace(p + 4, opposite, y, z);
+    return true;
+}
+#endif
+
+void VxBbox::TransformTo(VxVector *p, const VxMatrix &m) const {
+    const VxProductMode mode = VxGetProductMode();
+    const x87_ctx_t math = x87_ctx_from_cw(VxGetFPUControlWord());
+#if defined(VX_SIMD_SSE2)
+    if (mode != VX_PRODUCT_SOFTWARE && math.round == X87_ROUND_NEAREST && VxBoxCorners(p, *this, m, math))
+        return;
+#endif
+    VxTransformVector(p, m, &Min, true, mode);
+    VxBoxCornersExtended(p, *this, m, math);
+}
+
 // The original batches multiply the vector first. Translation is added
 // after Y for XYZ and after X for XYZW. The last term is always Z.
 template <bool translate, int columns>

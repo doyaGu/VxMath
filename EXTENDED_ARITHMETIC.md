@@ -180,7 +180,8 @@ builds enable interprocedural optimization across the numerical sources.
 
 The CMake target exports the selected mode to consumers. Rebuild all consumers
 when changing it because the scalar representation depends on that selection.
-Both modes export the same scalar arithmetic. Scalar templates, comparisons and sign operations
+Both modes export the same scalar arithmetic, matrix operations and
+`VxBbox::TransformTo`. Scalar templates, comparisons and sign operations
 remain inline in both modes.
 
 `cmake/VxScalar.cmake` also provides `vx_add_scalar_arithmetic(target)` for

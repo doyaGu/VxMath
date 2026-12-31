@@ -163,7 +163,7 @@ typedef struct VxBbox {
      * @param pts A pointer to an array to store the eight resulting points.
      * @param Mat The transformation matrix.
      */
-    inline void TransformTo(VxVector *pts, const VxMatrix &Mat) const;
+    VX_EXPORT void TransformTo(VxVector *pts, const VxMatrix &Mat) const;
 
     /**
      * @brief Creates this box by transforming another box by a matrix.

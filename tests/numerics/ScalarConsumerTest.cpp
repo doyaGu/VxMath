@@ -2,6 +2,7 @@
 
 #include "VxBbox.h"
 #include "VxFPUControlWord.h"
+#include "VxScalar.h"
 #include "VxVector.h"
 
 #include <string.h>
@@ -29,6 +30,43 @@ TEST(ScalarConsumerTest, Ia32CallerUsesLibraryVectorEvaluation) {
             EXPECT_EQ(referenceMagnitude(input), Magnitude(input));
         }
     }
+}
+
+TEST(ScalarConsumerTest, Ia32CallerUsesLibraryScalarAndMatrixPrecision) {
+    const XWORD saved = VxGetFPUControlWord();
+    VxSetFPUControlWord(static_cast<XWORD>((saved & ~0x0f00) | 0x003f));
+    // A 24-bit caller loses the unit on the first add. The native library
+    // accumulates in double except for the pairwise float matrix product.
+    volatile float large = 16777216.0f;
+    const VxScalarContext math;
+    const double scalar = (math.Load(large) + 1 - large).ToDouble();
+    const double difference = (math.Load(large) - 0.5 - large).ToDouble();
+    volatile int factor = 4097;
+    const double productError = (math.Load(factor) * factor - 16785408).ToDouble();
+    const double quotient = (math.Load(1) / 3).ToDouble();
+    const double root = math.Load(2).SquareRoot().ToDouble();
+    VxMatrix m = VxMatrix::Identity();
+    m[0][0] = large;
+    m[1][0] = 1;
+    m[2][0] = -large;
+    const VxVector input(1, 1, 1);
+    VxVector point, batch, corners[8];
+    Vx3DMultiplyMatrixVector(&point, m, &input);
+    Vx3DMultiplyMatrixVectorMany(&batch, m, &input, 1, sizeof(input));
+    VxBbox(input, input).TransformTo(corners, m);
+    VxMatrix b = VxMatrix::Identity(), product;
+    b[0].Set(1, 1, 1, 0);
+    Vx3DMultiplyMatrix4(product, m, b);
+    VxSetFPUControlWord(saved);
+    EXPECT_EQ(1.0, scalar);
+    EXPECT_EQ(-0.5, difference);
+    EXPECT_EQ(1.0, productError);
+    EXPECT_EQ(0.33333333333333331, quotient);
+    EXPECT_EQ(1.4142135623730951, root);
+    EXPECT_EQ(1.0f, point.x);
+    EXPECT_EQ(1.0f, batch.x);
+    EXPECT_EQ(1.0f, corners[0].x);
+    EXPECT_EQ(0.0f, product[0][0]);
 }
 
 TEST(ScalarConsumerTest, Ia32BoxTransformRoundsEveryStep) {

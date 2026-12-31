@@ -71,6 +71,34 @@ TEST_F(ScalarArithmeticTest, FullProductSelectsTheHighPairBeforeTheLowPair) {
     EXPECT_EQ(bits[3], left);
 }
 
+TEST_F(ScalarArithmeticTest, BoxCornersAddTheZEdgeBeforeTheYEdge) {
+    VxBbox box(VxVector(0.0f), VxVector(1.0f));
+    VxMatrix m;
+    m.Clear();
+    m[1][0] = -1;
+    m[2][0] = 1.0f / 16777216;
+    m[3][0] = 1;
+    VxVector points[8];
+    box.TransformTo(points, m);
+    EXPECT_EQ(0.0f, points[3].x);
+    EXPECT_EQ(0.0f, points[7].x);
+}
+
+TEST_F(ScalarArithmeticTest, BoxCornersKeepTheFirstUnorderedPointProduct) {
+    const uint32_t bits[] = {0xff801234u, 0x7fc05678u, 0x7f800000u};
+    float f[3];
+    memcpy(f, bits, sizeof(f));
+    VxBbox box(VxVector(0.0f), VxVector(1.0f));
+    VxMatrix m;
+    m.Clear();
+    m[0].Set(f[0], 0, f[2], 0);
+    m[1].Set(f[1], f[1], 0, 0);
+    m[3].Set(0, 0, f[1], 1);
+    VxVector points[8];
+    box.TransformTo(points, m);
+    CheckVectorBits(points[0], 0xffc01234u, bits[1], 0xffc00000u);
+}
+
 TEST_F(ScalarArithmeticTest, PointAndDirectionPreserveTheirStorageBoundaries) {
     const float halfUlp = 1.0f / 16777216.0f;
     VxMatrix m;

@@ -223,3 +223,55 @@ void Vx3DMatrixFromEulerAngles(VxMatrix &Mat, float eax, float eay, float eaz) {
     Mat[2][0] = cxcz*sy + sxsz;   Mat[2][1] = cxsz*sy - sxcz;   Mat[2][2] = cx*cy;  Mat[2][3] = 0.0f;
     Mat[3][0] = 0.0f;              Mat[3][1] = 0.0f;              Mat[3][2] = 0.0f;   Mat[3][3] = 1.0f;
 }
+
+// The native point transform accumulates in double. If it produced a
+// NaN, recover the first unordered operation before adding the edges.
+static inline float VxBoxOriginNaN(const VxVector &v, const VxMatrix &m, int column) {
+    double sum = 0;
+    for (int i = 0; i < 3; ++i) {
+        const double product = double(m[i][column]) * v[i];
+        if (product != product)
+            return VxPackedNaN(m[i][column], v[i]);
+        sum += product;
+        if (sum != sum)
+            return VxPackedNaN(0, 0);
+    }
+    return VxPackedNaN(m[3][column], 0);
+}
+
+static inline void VxBoxCornersNative(VxVector *pts, const VxBbox &box, const VxMatrix &m) {
+    for (int i = 0; i < 3; ++i)
+        if (pts[0][i] != pts[0][i])
+            pts[0][i] = VxBoxOriginNaN(box.Min, m, i);
+    const VxVector size = box.Max - box.Min;
+    const VxVector xVec = VxVector(size.x) * VxVector(m[0][0], m[0][1], m[0][2]);
+    const VxVector yVec = VxVector(size.y) * VxVector(m[1][0], m[1][1], m[1][2]);
+    const VxVector zVec = VxVector(size.z) * VxVector(m[2][0], m[2][1], m[2][2]);
+    pts[1] = pts[0] + zVec;
+    pts[2] = pts[0] + yVec;
+    pts[3] = pts[1] + yVec;
+    pts[4] = pts[0] + xVec;
+    pts[5] = pts[4] + zVec;
+    pts[6] = pts[4] + yVec;
+    pts[7] = pts[5] + yVec;
+}
+
+void VxBbox::TransformTo(VxVector *pts, const VxMatrix &Mat) const {
+#if defined(VX_SIMD_SSE)
+    VxVector origin;
+    Vx3DMultiplyMatrixVector(&origin, Mat, &Min);
+    const __m128 base = VxSIMDLoadFloat3(&origin.x);
+    const __m128 size = _mm_sub_ps(VxSIMDLoadFloat3(&Max.x), VxSIMDLoadFloat3(&Min.x));
+    const __m128 x = _mm_mul_ps(_mm_loadu_ps(Mat[0]), _mm_shuffle_ps(size, size, 0));
+    const __m128 y = _mm_mul_ps(_mm_loadu_ps(Mat[1]), _mm_shuffle_ps(size, size, 0x55));
+    const __m128 z = _mm_mul_ps(_mm_loadu_ps(Mat[2]), _mm_shuffle_ps(size, size, 0xaa));
+    const __m128 first = VxBoxFace(pts, base, y, z);
+    const __m128 last = VxBoxFace(pts + 4, _mm_add_ps(base, x), y, z);
+    // A NaN at any corner also reaches its face's diagonal.
+    if (_mm_movemask_ps(_mm_cmpunord_ps(first, last)) & 7)
+        VxBoxCornersNative(pts, *this, Mat);
+#else
+    Vx3DMultiplyMatrixVector(&pts[0], Mat, &Min);
+    VxBoxCornersNative(pts, *this, Mat);
+#endif
+}

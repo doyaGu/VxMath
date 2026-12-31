@@ -327,21 +327,6 @@ inline bool VxBbox::operator==(const VxBbox &iBox) const {
     return (Max == iBox.Max) && (Min == iBox.Min);
 }
 
-inline void VxBbox::TransformTo(VxVector *pts, const VxMatrix &Mat) const {
-    Vx3DMultiplyMatrixVector(&pts[0], Mat, &Min);
-    const float sizeX=Max.x-Min.x, sizeY=Max.y-Min.y, sizeZ=Max.z-Min.z;
-    const VxVector xVec(sizeX*Mat[0][0], sizeX*Mat[0][1], sizeX*Mat[0][2]);
-    const VxVector yVec(sizeY*Mat[1][0], sizeY*Mat[1][1], sizeY*Mat[1][2]);
-    const VxVector zVec(sizeZ*Mat[2][0], sizeZ*Mat[2][1], sizeZ*Mat[2][2]);
-    pts[1] = pts[0] + zVec;
-    pts[2] = pts[0] + yVec;
-    pts[3] = pts[2] + zVec;
-    pts[4] = pts[0] + xVec;
-    pts[5] = pts[4] + zVec;
-    pts[6] = pts[4] + yVec;
-    pts[7] = pts[6] + zVec;
-}
-
 inline void VxBbox::TransformFrom(const VxBbox &sbox, const VxMatrix &Mat) {
 #if defined(VX_SIMD_SSE)
     VxSIMDBboxTransformFrom(this, &sbox, &Mat);
@@ -458,26 +443,19 @@ VX_SIMD_INLINE void VxSIMDBboxClassifyVertices(const VxBbox *self, int count, co
     }
 }
 
+static VX_SIMD_INLINE __m128 VxBoxFace(VxVector *p, __m128 base, __m128 y, __m128 z) {
+    const __m128 next = _mm_add_ps(base, z);
+    // The next corner replaces the fourth lane. End exactly at the face boundary.
+    _mm_storeu_ps(&p[0].x, base);
+    _mm_storeu_ps(&p[1].x, next);
+    _mm_storeu_ps(&p[2].x, _mm_add_ps(base, y));
+    const __m128 last = _mm_add_ps(next, y);
+    VxSIMDStoreFloat3(&p[3].x, last);
+    return last;
+}
+
 VX_SIMD_INLINE void VxSIMDBboxTransformTo(const VxBbox *self, VxVector *points, const VxMatrix *mat) noexcept {
-    const __m128 low = VxSIMDLoadFloat3(&self->Min.x);
-    const __m128 size = _mm_sub_ps(VxSIMDLoadFloat3(&self->Max.x), low);
-    const __m128 row0 = _mm_loadu_ps(&(*mat)[0][0]), row1 = _mm_loadu_ps(&(*mat)[1][0]);
-    const __m128 row2 = _mm_loadu_ps(&(*mat)[2][0]), translation = _mm_loadu_ps(&(*mat)[3][0]);
-    __m128 base = _mm_add_ps(_mm_mul_ps(row2, _mm_shuffle_ps(low, low, _MM_SHUFFLE(2,2,2,2))), translation);
-    base = _mm_add_ps(base, _mm_mul_ps(row1, _mm_shuffle_ps(low, low, _MM_SHUFFLE(1,1,1,1))));
-    base = _mm_add_ps(base, _mm_mul_ps(row0, _mm_shuffle_ps(low, low, _MM_SHUFFLE(0,0,0,0))));
-    const __m128 x = _mm_mul_ps(row0, _mm_shuffle_ps(size, size, _MM_SHUFFLE(0,0,0,0)));
-    const __m128 y = _mm_mul_ps(row1, _mm_shuffle_ps(size, size, _MM_SHUFFLE(1,1,1,1)));
-    const __m128 z = _mm_mul_ps(row2, _mm_shuffle_ps(size, size, _MM_SHUFFLE(2,2,2,2)));
-    const __m128 xy = _mm_add_ps(_mm_add_ps(base, x), y);
-    VxSIMDStoreFloat3(&points[0].x, base);
-    VxSIMDStoreFloat3(&points[1].x, _mm_add_ps(base, z));
-    VxSIMDStoreFloat3(&points[2].x, _mm_add_ps(base, y));
-    VxSIMDStoreFloat3(&points[3].x, _mm_add_ps(_mm_add_ps(base, y), z));
-    VxSIMDStoreFloat3(&points[4].x, _mm_add_ps(base, x));
-    VxSIMDStoreFloat3(&points[5].x, _mm_add_ps(_mm_add_ps(base, x), z));
-    VxSIMDStoreFloat3(&points[6].x, xy);
-    VxSIMDStoreFloat3(&points[7].x, _mm_add_ps(xy, z));
+    self->TransformTo(points, *mat);
 }
 
 VX_SIMD_INLINE void VxSIMDBboxTransformFrom(VxBbox *dest, const VxBbox *src, const VxMatrix *mat) noexcept {

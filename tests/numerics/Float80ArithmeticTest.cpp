@@ -697,6 +697,84 @@ static void CheckFullMatrixProduct() {
     EXPECT_EQ(1u, FloatBits(result[3][3]));
 }
 
+static void CheckBoxCornerStores(int precision, int rounding) {
+    // Win32 VxMath.dll, TransformTo. Z precedes Y on both X faces.
+    const uint32_t corner[] = {0, 0x80000000u, 0x34000000u, 0};
+    const float half = 1.0f / 16777216;
+    VxBbox box(VxVector(0.0f), VxVector(1.0f));
+    VxVector points[8];
+    VxMatrix m;
+    m.Clear();
+    m[1][0] = -1;
+    m[2][0] = half;
+    m[3][0] = 1;
+    box.TransformTo(points, m);
+    EXPECT_EQ(corner[rounding], FloatBits(points[3].x));
+    EXPECT_EQ(corner[rounding], FloatBits(points[7].x));
+
+    // The X edge retains its first product until the corner addition.
+    box.Min.x = -half;
+    m[0].Set(3, 3, 3, 0);
+    m[3].Set(-3, -3, -3, 1);
+    box.TransformTo(points, m);
+    const uint32_t single = rounding == 2 ? 0x34800000u : 0xb4800000u;
+    const uint32_t stored = rounding == 1 || rounding == 3 ? 0xb4800000u : 0;
+    EXPECT_EQ(precision == 0 ? single : 0xb3800000u, FloatBits(points[4].x));
+    EXPECT_EQ(precision == 0 ? single : stored, FloatBits(points[4].y));
+    EXPECT_EQ(FloatBits(points[4].y), FloatBits(points[4].z));
+
+    // At 53 bits the product is a float midpoint. The extended subtraction
+    // keeps the low bit of Min.y, moving the product below that midpoint.
+    const uint32_t edge[4][3] = {
+        {0x3fc00002u, 0x3fc00002u, 0x3fc00001u},
+        {0x3fc00000u, 0x3fc00001u, 0x3fc00001u},
+        {0x3fc00003u, 0x3fc00003u, 0x3fc00003u},
+        {0x3fc00000u, 0x3fc00001u, 0x3fc00001u}
+    };
+    const float offset = 1.0f / 2147483648.0f;
+    box.Min.Set(0, offset, 0);
+    box.Max.y = 16777218.0f;
+    m.Clear();
+    m[1][0] = 1.5f / 16777216;
+    box.TransformTo(points, m);
+    EXPECT_EQ(edge[rounding][precision], FloatBits(points[2].x));
+
+    // All inputs fit the SIMD range. The double approximation cancels
+    // exactly, but the original 64-bit significand retains -2^-31.
+    const uint32_t opposite[4][3] = {
+        {0, 0, 0xb0000000u},
+        {0xbf800000u, 0xb1000000u, 0xb0000000u},
+        {0, 0, 0xb0000000u},
+        {0xbf800000u, 0xb1000000u, 0xb0000000u}
+    };
+    box.Min.Set(offset, 0, 0);
+    box.Max.Set(16777216, 1, 1);
+    m.Clear();
+    m[0][0] = 1;
+    m[3][0] = -16777216;
+    box.TransformTo(points, m);
+    EXPECT_EQ(opposite[rounding][precision], FloatBits(points[4].x));
+
+    // Both ends of the bounded range and the last component of each face.
+    const float lower = 1.0f / 549755813888.0f;
+    const float upper = 2199023255552.0f;
+    box.Min.Set(0, 0, 0);
+    box.Max.Set(lower, upper, 1);
+    m.Clear();
+    m[0][0] = lower;
+    m[1][1] = lower;
+    m[2][2] = upper;
+    box.TransformTo(points, m);
+    EXPECT_EQ(0x18800000u, FloatBits(points[7].x));
+    EXPECT_EQ(4, points[7].y);
+    EXPECT_EQ(upper, points[3].z);
+    EXPECT_EQ(upper, points[7].z);
+    m[2][2] = FLT_MIN;
+    box.Max.z = 0.5f;
+    box.TransformTo(points, m);
+    EXPECT_EQ(0x00400000u, FloatBits(points[7].z));
+}
+
 static void CheckUnderflowAtEveryPrecision() {
     const XWORD precision[] = {0x007f, 0x027f, 0x037f};
     for (int mode = 0; mode < 4; ++mode) {
@@ -710,6 +788,7 @@ static void CheckUnderflowAtEveryPrecision() {
             CheckBatchTransforms();
             CheckTransformNaNs();
             CheckFullMatrixProduct();
+            CheckBoxCornerStores(i, mode);
             EXPECT_EQ(word, VxGetFPUControlWord() & 0x0f7f);
         }
     }
