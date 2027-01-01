@@ -845,17 +845,18 @@ static bool VxRotationMatrix(VxMatrix &matrix, const VxVector &axis, float s, fl
 }
 
 // The original SSE Normalize sums (zz + xx) + yy and stores three floats
-// before the x87 matrix calculation. Preserve those stores on every host.
+// before the x87 matrix calculation. A host RSQRT can have a different
+// mantissa, so supply the original stored inputs to the extended path.
 static VxVector VxRotationAxis(const VxVector &axis, bool useHardware) {
     if (useHardware) {
         const float square = (axis.z * axis.z + axis.x * axis.x) + axis.y * axis.y;
-        const float inverse = VxReciprocalSqrtEstimate(square);
+        const float inverse = VxSIMDDetail::ReferenceReciprocalSqrt(square);
         return VxVector(axis.x * inverse, axis.y * inverse, axis.z * inverse);
     }
     const float x2 = x87_multiply_float(axis.x, axis.x);
     const float y2 = x87_multiply_float(axis.y, axis.y);
     const float z2 = x87_multiply_float(axis.z, axis.z);
-    const float inverse = VxReciprocalSqrtEstimate(x87_add_float(x87_add_float(z2, x2), y2));
+    const float inverse = VxSIMDDetail::ReferenceReciprocalSqrt(x87_add_float(x87_add_float(z2, x2), y2));
     return VxVector(x87_multiply_float(axis.x, inverse), x87_multiply_float(axis.y, inverse),
                     x87_multiply_float(axis.z, inverse));
 }
