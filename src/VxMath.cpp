@@ -26,7 +26,6 @@ static XBOOL IndexedCopyScalarImpl(const VxStridedData &Dst, const VxStridedData
 static XBOOL PtInRectScalarImpl(CKRECT *rect, CKPOINT *pt);
 static XBOOL TransformBox2DScalarCore(const VxMatrix &World_ProjectionMat, const VxBbox &box, VxRect *ScreenSize, VxRect *Extents, VXCLIP_FLAGS &OrClipFlags, VXCLIP_FLAGS &AndClipFlags);
 static void ProjectBoxZExtentsScalarCore(const VxMatrix &World_ProjectionMat, const VxBbox &box, float &ZhMin, float &ZhMax);
-static void ProjectPointsToAxesExtentsScalar(const XBYTE *Points, XDWORD Stride, int Count, const VxMatrix &BBoxMatrix, float &minX, float &maxX, float &minY, float &maxY, float &minZ, float &maxZ);
 
 static inline float VxScreenReciprocalAbs(float w) {
 #if defined(VX_SIMD_SSE)
@@ -74,45 +73,6 @@ static void ProjectBoxZExtentsSIMDCore(const VxMatrix &World_ProjectionMat, cons
     VxSIMDProjectBoxZExtents(&World_ProjectionMat, &box, &ZhMin, &ZhMax);
 }
 
-static void ProjectPointsToAxesExtentsSIMD(const XBYTE *Points, XDWORD Stride, int Count, const VxMatrix &BBoxMatrix, float &minX, float &maxX, float &minY, float &maxY, float &minZ, float &maxZ) {
-    // Two axes per packed-double lane pair. Only the twelve XYZ bytes are read.
-    const __m128d ax = _mm_set_pd(BBoxMatrix[1][0], BBoxMatrix[0][0]);
-    const __m128d ay = _mm_set_pd(BBoxMatrix[1][1], BBoxMatrix[0][1]);
-    const __m128d az = _mm_set_pd(BBoxMatrix[1][2], BBoxMatrix[0][2]);
-    const __m128d zxy = _mm_set_pd(BBoxMatrix[2][1], BBoxMatrix[2][0]);
-    const __m128d zz = _mm_set_sd(BBoxMatrix[2][2]);
-    const __m128d originXY = _mm_set_pd(BBoxMatrix[3][1], BBoxMatrix[3][0]);
-    const __m128d originZ = _mm_set_sd(BBoxMatrix[3][2]);
-    __m128d lowXY = _mm_set1_pd(DBL_MAX), highXY = _mm_set1_pd(-DBL_MAX);
-    __m128d lowZ = lowXY, highZ = highXY;
-    const XBYTE *cursor = Points;
-    for (int i = 0; i < Count; ++i) {
-        float point[3];
-        memcpy(point, cursor, sizeof(point));
-        const __m128d xy = _mm_sub_pd(_mm_cvtps_pd(_mm_loadl_pi(_mm_setzero_ps(), reinterpret_cast<const __m64 *>(point))), originXY);
-        const __m128d z = _mm_sub_sd(_mm_set_sd(point[2]), originZ);
-        const __m128d x = _mm_shuffle_pd(xy, xy, 0);
-        const __m128d y = _mm_shuffle_pd(xy, xy, 3);
-        const __m128d projection = _mm_add_pd(_mm_add_pd(_mm_mul_pd(x, ax), _mm_mul_pd(y, ay)), _mm_mul_pd(_mm_unpacklo_pd(z, z), az));
-        const __m128d zProducts = _mm_mul_pd(xy, zxy);
-        const __m128d projectionZ = _mm_add_sd(_mm_add_sd(zProducts, _mm_unpackhi_pd(zProducts, zProducts)), _mm_mul_sd(z, zz));
-        lowXY = _mm_min_pd(lowXY, projection);
-        highXY = _mm_max_pd(highXY, projection);
-        lowZ = _mm_min_sd(lowZ, projectionZ);
-        highZ = _mm_max_sd(highZ, projectionZ);
-        if (i + 1 < Count) cursor += Stride;
-    }
-    double low[3], high[3];
-    _mm_storeu_pd(low, lowXY); _mm_storeu_pd(high, highXY);
-    low[2] = _mm_cvtsd_f64(lowZ); high[2] = _mm_cvtsd_f64(highZ);
-    float *minimum[] = {&minX, &minY, &minZ}, *maximum[] = {&maxX, &maxY, &maxZ};
-    for (int k = 0; k < 3; ++k) {
-        *minimum[k] = static_cast<float>(low[k]);
-        *maximum[k] = static_cast<float>(high[k]);
-        if (*minimum[k] > low[k]) *minimum[k] = nextafterf(*minimum[k], -HUGE_VALF);
-        if (*maximum[k] < high[k]) *maximum[k] = nextafterf(*maximum[k], HUGE_VALF);
-    }
-}
 #endif
 
 static void InterpolateFloatArray_ScalarImpl(void *Res, void *array1, void *array2, float factor, int count) {
@@ -178,7 +138,6 @@ typedef XBOOL (*VxIndexedCopyDispatchFn)(const VxStridedData &, const VxStridedD
 typedef XBOOL (*VxPtInRectDispatchFn)(CKRECT *, CKPOINT *);
 typedef XBOOL (*VxTransformBox2DCoreDispatchFn)(const VxMatrix &, const VxBbox &, VxRect *, VxRect *, VXCLIP_FLAGS &, VXCLIP_FLAGS &);
 typedef void (*VxProjectBoxZExtentsCoreDispatchFn)(const VxMatrix &, const VxBbox &, float &, float &);
-typedef void (*VxProjectPointsToAxesExtentsDispatchFn)(const XBYTE *, XDWORD, int, const VxMatrix &, float &, float &, float &, float &, float &, float &);
 
 #if defined(VX_SIMD_SSE)
 void InterpolateFloatArray_SIMDImpl(void *Res, void *array1, void *array2, float factor, int count) {
@@ -211,7 +170,6 @@ struct VxMathDispatchTable {
     VxPtInRectDispatchFn ptInRect;
     VxTransformBox2DCoreDispatchFn transformBox2DCore;
     VxProjectBoxZExtentsCoreDispatchFn projectBoxZExtentsCore;
-    VxProjectPointsToAxesExtentsDispatchFn projectPointsToAxesExtents;
 };
 
 const VxMathDispatchTable kVxMathDispatchScalar = {
@@ -222,8 +180,7 @@ const VxMathDispatchTable kVxMathDispatchScalar = {
     IndexedCopyScalarImpl,
     PtInRectScalarImpl,
     TransformBox2DScalarCore,
-    ProjectBoxZExtentsScalarCore,
-    ProjectPointsToAxesExtentsScalar
+    ProjectBoxZExtentsScalarCore
 };
 
 #if defined(VX_SIMD_SSE)
@@ -235,8 +192,7 @@ const VxMathDispatchTable kVxMathDispatchSIMD = {
     IndexedCopySIMDImpl,
     PtInRectSIMDImpl,
     TransformBox2DSIMDCore,
-    ProjectBoxZExtentsSIMDCore,
-    ProjectPointsToAxesExtentsSIMD
+    ProjectBoxZExtentsSIMDCore
 };
 #endif
 
@@ -713,31 +669,6 @@ static XBOOL PtInRectScalarImpl(CKRECT *rect, CKPOINT *pt) {
     return pt->y <= rect->bottom && pt->y >= rect->top;
 }
 
-static void ProjectPointsToAxesExtentsScalar(const XBYTE *Points, XDWORD Stride, int Count, const VxMatrix &BBoxMatrix, float &minX, float &maxX, float &minY, float &maxY, float &minZ, float &maxZ) {
-    double low[3] = {DBL_MAX, DBL_MAX, DBL_MAX}, high[3] = {-DBL_MAX, -DBL_MAX, -DBL_MAX};
-    const XBYTE *cursor = Points;
-    for (int i = 0; i < Count; ++i) {
-        float point[3];
-        memcpy(point, cursor, sizeof(point));
-        const double x = double(point[0]) - BBoxMatrix[3][0];
-        const double y = double(point[1]) - BBoxMatrix[3][1];
-        const double z = double(point[2]) - BBoxMatrix[3][2];
-        for (int axis = 0; axis < 3; ++axis) {
-            const double projected = (x * BBoxMatrix[axis][0] + y * BBoxMatrix[axis][1]) + z * BBoxMatrix[axis][2];
-            if (projected < low[axis]) low[axis] = projected;
-            if (projected > high[axis]) high[axis] = projected;
-        }
-        if (i + 1 < Count) cursor += Stride;
-    }
-    float *minimum[] = {&minX, &minY, &minZ}, *maximum[] = {&maxX, &maxY, &maxZ};
-    for (int k = 0; k < 3; ++k) {
-        *minimum[k] = static_cast<float>(low[k]);
-        *maximum[k] = static_cast<float>(high[k]);
-        if (*minimum[k] > low[k]) *minimum[k] = nextafterf(*minimum[k], -HUGE_VALF);
-        if (*maximum[k] < high[k]) *maximum[k] = nextafterf(*maximum[k], HUGE_VALF);
-    }
-}
-
 XBOOL VxFillStructure(int Count, void *Dst, XDWORD Stride, XDWORD SizeSrc, const void *Src) {
     return GetVxMathDispatchTable()->fillStructure(Count, Dst, Stride, SizeSrc, Src);
 }
@@ -757,79 +688,54 @@ XBOOL VxPtInRect(CKRECT *rect, CKPOINT *pt) {
 XBOOL VxComputeBestFitBBox(const XBYTE *Points, XDWORD Stride, int Count, VxMatrix &BBoxMatrix, float AdditionalBorder) {
     if (Count <= 0 || !Points) return FALSE;
 
-    // Center before forming second moments. Raw E[p*p]-E[p]*E[p] loses the
-    // principal axes for small objects far from the world origin.
-    float origin[3];
-    memcpy(origin, Points, sizeof(origin));
-    double mean[3] = {};
-    const XBYTE *cursor = Points;
-    for (int i = 0; i < Count; ++i) {
-        float point[3];
-        memcpy(point, cursor, sizeof(point));
-        for (int k = 0; k < 3; ++k) {
-            if (!(fabs(point[k]) <= FLT_MAX)) return FALSE;
-            mean[k] += double(point[k]) - origin[k];
-        }
-        if (i + 1 < Count) cursor += Stride;
-    }
-    for (int k = 0; k < 3; ++k) mean[k] /= Count;
-    double scatter[3][3] = {};
-    cursor = Points;
-    for (int i = 0; i < Count; ++i) {
-        float point[3];
-        memcpy(point, cursor, sizeof(point));
-        double delta[3];
-        for (int k = 0; k < 3; ++k) delta[k] = (double(point[k]) - origin[k]) - mean[k];
-        for (int r = 0; r < 3; ++r)
-            for (int c = r; c < 3; ++c) scatter[r][c] += delta[r] * delta[c];
-        if (i + 1 < Count) cursor += Stride;
-    }
-    double scale = scatter[0][0];
-    for (int k = 1; k < 3; ++k) if (scatter[k][k] > scale) scale = scatter[k][k];
     VxEigenMatrix eigenMat;
-    for (int r = 0; r < 3; ++r)
-        for (int c = r; c < 3; ++c)
-            eigenMat[r][c] = eigenMat[c][r] = scale > 0 ? static_cast<float>(scatter[r][c] / scale) : 0;
+    eigenMat.Covariance(reinterpret_cast<const float *>(Points), Stride, Count);
     eigenMat.EigenStuff3();
 
-    // Keep every input read ahead of output writes, including points stored in
-    // the output matrix. The original axes and signed-border convention remain.
     VxMatrix work;
-    for (int r = 0; r < 3; ++r) {
-        for (int c = 0; c < 3; ++c) work[r][c] = eigenMat[c][r];
-        work[r][3] = 0;
-        work[3][r] = origin[r];
+    for (int axis = 0; axis < 3; ++axis) {
+        for (int k = 0; k < 3; ++k) work[axis][k] = eigenMat[k][axis];
+        work[axis][3] = 0;
     }
-    work[3][3] = 1;
-    // Projection and reconstruction require unit axes on the 32-bit path too.
-    work[0] = Normalize(work[0]);
-    work[1] = Normalize(work[1]);
+    work[0].Normalize();
+    work[1].Normalize();
     work[2][0] = work[0][1] * work[1][2] - work[0][2] * work[1][1];
     work[2][1] = work[0][2] * work[1][0] - work[0][0] * work[1][2];
     work[2][2] = work[0][0] * work[1][1] - work[0][1] * work[1][0];
 
-    float low[3], high[3];
-    const VxProjectPointsToAxesExtentsDispatchFn project = GetVxMathDispatchTable()->projectPointsToAxesExtents;
-    project(Points, Stride, Count, work, low[0], high[0], low[1], high[1], low[2], high[2]);
-    double midpoint[3];
-    for (int k = 0; k < 3; ++k) midpoint[k] = (double(low[k]) + high[k]) * 0.5;
-    for (int k = 0; k < 3; ++k)
-        work[3][k] = static_cast<float>(origin[k] + (midpoint[0] * work[0][k] + midpoint[1] * work[1][k]) + midpoint[2] * work[2][k]);
-
-    // Refit around the stored float center. Rounding a midpoint can otherwise
-    // leave an endpoint outside the returned box even for two adjacent floats.
-    project(Points, Stride, Count, work, low[0], high[0], low[1], high[1], low[2], high[2]);
+    // Project absolute positions onto the estimated axes. The same axes are
+    // used to transform the midpoint back and scale by the signed extents.
+    VxVector first;
+    memcpy(&first, Points, sizeof(first));
+    VxVector low, high;
     for (int axis = 0; axis < 3; ++axis) {
-        double normSquared = 0;
-        for (int k = 0; k < 3; ++k) normSquared += double(work[axis][k]) * work[axis][k];
-        const double radius = fabs(low[axis]) > fabs(high[axis]) ? fabs(low[axis]) : fabs(high[axis]);
-        const double half = radius / normSquared + AdditionalBorder / sqrt(normSquared);
-        for (int k = 0; k < 3; ++k) work[axis][k] = static_cast<float>(work[axis][k] * half);
+        const VxVector &v = work[axis];
+        low[axis] = high[axis] = (first.y * v.y + first.z * v.z) + first.x * v.x;
     }
+    const XBYTE *cursor = Points;
+    for (int i = 0; i < Count; ++i) {
+        VxVector point;
+        memcpy(&point, cursor, sizeof(point));
+        for (int axis = 0; axis < 3; ++axis) {
+            const VxVector &v = work[axis];
+            const float projection = (point.x * v.x + point.z * v.z) + point.y * v.y;
+            if (projection > high[axis]) high[axis] = projection;
+            else if (projection < low[axis]) low[axis] = projection;
+        }
+        if (i + 1 < Count) cursor += Stride;
+    }
+    const VxVector midpoint = (low + high) * 0.5f;
+    const VxVector half = (high - low) * 0.5f + VxVector(AdditionalBorder, AdditionalBorder, AdditionalBorder);
+    work[3] = work[0] * midpoint.x + work[1] * midpoint.y + work[2] * midpoint.z;
+    work[3][3] = 1;
+    for (int axis = 0; axis < 3; ++axis)
+        for (int k = 0; k < 3; ++k)
+            work[axis][k] *= half[axis];
+
     BBoxMatrix = work;
-    for (int r = 0; r < 4; ++r)
-        for (int c = 0; c < 3; ++c)
-            if (!(fabs(BBoxMatrix[r][c]) <= 1.0e6f)) return FALSE;
+    for (int row = 0; row < 4; ++row)
+        for (int k = 0; k < 3; ++k)
+            if (fabs(work[row][k]) > 1.0e6f) return FALSE;
     return TRUE;
 }
 

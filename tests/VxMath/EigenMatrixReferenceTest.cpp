@@ -5,6 +5,7 @@
 #ifndef VX_EIGEN_MATRIX_PROBE
 #include "VxMath.h"
 #include "VxEigenMatrix.h"
+#include "FloatStorageReference.h"
 #include <gtest/gtest.h>
 #define VX_EIGEN_MATRIX_CLASS VxEigenMatrix
 #endif
@@ -127,9 +128,38 @@ static EMResult EMCovLayouts() {
     return result;
 }
 static EMResult EMCovRange() {
-    EMResult result;const int powers[]={-50,-20,0,40,60};
-    for(int power:powers)for(int translated=0;translated<2;++translated){float p[17][3];for(int i=0;i<17;++i)for(int k=0;k<3;++k)p[i][k]=float(ldexp((i*(k+3))%17-8,power)+(translated?ldexp(k==1?-1.0:1.0,power+20):0));EMCovObserve(result,p,12,17);}
-    for(int k=0;k<3;++k){float p[17][3];for(int i=0;i<17;++i)for(int c=0;c<3;++c)p[i][c]=float(ldexp(c==k?-1.0:1.0,64)+ldexp(double((i*(c+3))%17-8),42));EMCovObserve(result,p,12,17);}
+    EMResult result;
+    // Raw moment subtraction loses the small variances at this offset.
+    // Stored float sums can also overflow before population normalization.
+    for (int power : {-50, -20, 0, 40, 60, 64}) {
+        const int variants = power == 64 ? 3 : 2;
+        for (int variant = 0; variant < variants; ++variant) {
+            float points[17][3];
+            const bool translated = power == 64 || variant != 0;
+            const int negative = power == 64 ? variant : 1;
+            for (int i = 0; i < 17; ++i) for (int k = 0; k < 3; ++k) {
+                const double offset = translated ? ldexp(k == negative ? -1.0 : 1.0, power == 64 ? 64 : power + 20) : 0;
+                points[i][k] = float(offset + ldexp((i * (k + 3)) % 17 - 8, power == 64 ? 42 : power));
+            }
+            double expected[3][3];
+            EMCovModel(points, 12, 17, expected);
+            EMMatrix m;
+            bool fault = false;
+            EMCovCall(m, points, 12, 17, fault);
+            ++result.calls;
+            result.faults += fault;
+            bool valid = !fault;
+            for (int row = 0; row < 3; ++row) for (int col = 0; col < 3; ++col) {
+                if (power >= 60 && (translated || row == col)) {
+                    const bool minus = translated && ((row == negative) != (col == negative));
+                    valid &= m[row][col] == (minus ? -HUGE_VALF : HUGE_VALF);
+                } else {
+                    valid &= EMNear(m[row][col], translated ? 0 : expected[row][col], expected[row][col]);
+                }
+            }
+            result.errors += !valid;
+        }
+    }
     return result;
 }
 static EMResult EMZeroCount() {
@@ -140,7 +170,10 @@ static EMResult EMZeroCount() {
 static void EMTriObserve(EMResult &result,const float input[3][3],bool poisonLower) {
     EMMatrix m;EMSet(m,input);if(poisonLower)for(int r=1;r<3;++r)for(int c=0;c<r;++c)m[r][c]=EMFloat(0x7fc12345);
     EMMatrix before=m;float d[3]={},e[3]={};bool fault=false;EMTriCall(m,d,e,fault);++result.calls;result.faults+=fault;
-    result.errors+=fault||!EMReconstruct(input,m,d,e)||e[2]!=0;
+    float reduced[3][3];
+    memcpy(reduced, input, sizeof(reduced));
+    if (fabsf(input[0][2]) < FLT_EPSILON) reduced[0][2] = reduced[2][0] = 0;
+    result.errors += fault || !EMReconstruct(reduced, m, d, e) || e[2] != 0;
 }
 static EMResult EMTriOrdinary() {
     EMResult result;for(int i=0;i<64;++i){float a[3][3];EMInput(i,0,a);EMTriObserve(result,a,false);}return result;
@@ -158,6 +191,13 @@ static EMResult EMQLDiagonal() {
     for(const auto &v:sets){const float identity[3][3]={{1,0,0},{0,1,0},{0,0,1}};EMMatrix m;EMSet(m,identity);EMMatrix before=m;float d[3],e[]={0,0,37};memcpy(d,v,12);bool fault=false;bool ok=EMQLCall(m,d,e,fault);++result.calls;result.faults+=fault;result.errors+=fault||!ok||memcmp(&m,&before,sizeof(m))!=0||memcmp(d,v,12)!=0||e[2]!=37;}
     return result;
 }
+static bool EMUnorderedBasis(const EMMatrix &m) {
+    for (int row = 0; row < 3; ++row)
+        for (int col = 0; col < 3; ++col)
+            if (isnan(m[row][col])) return true;
+    return false;
+}
+
 static void EMQLObserve(EMResult &result,int index,int power,bool rotated) {
     const float basis[3][3]={{0.6f,-0.8f,0},{0.8f,0.6f,0},{0,0,1}},identity[3][3]={{1,0,0},{0,1,0},{0,0,1}};
     EMMatrix m;EMSet(m,rotated?basis:identity);EMMatrix before=m;
@@ -165,7 +205,36 @@ static void EMQLObserve(EMResult &result,int index,int power,bool rotated) {
     float e[]={float(ldexp(index%5-2,power)),float(ldexp((index*7)%5-2,power)),37};float input[3][3];
     for(int r=0;r<3;++r)for(int c=0;c<3;++c){double sum=0;for(int k=0;k<3;++k)sum+=double(m[r][k])*d[k]*m[c][k];for(int k=0;k<2;++k)sum+=e[k]*(double(m[r][k])*m[c][k+1]+double(m[r][k+1])*m[c][k]);input[r][c]=float(sum);}
     bool fault=false;bool ok=EMQLCall(m,d,e,fault);++result.calls;result.faults+=fault;
-    result.errors+=fault||!ok||!EMReconstruct(input,m,d,nullptr);
+    if (power == -140) {
+        // The DLL rounds the diagonal and correction back to subnormal
+        // floats at each iteration, including the nonconvergence result.
+#if VXMATH_ENABLE_X87_EMULATION && !defined(VX_EIGEN_MATRIX_PROBE)
+        static const uint64_t original[] = {
+        0xb716f4b3b727b5f5ULL, 0x63aacae1b84c160dULL, 0x4061db20a48eeb21ULL, 0x9a7f33d704f28256ULL,
+        0xb716f4b3b727b5f5ULL, 0x3c54aba96afead87ULL, 0x3ebb7caa11f24388ULL, 0x2b304212b0c104acULL,
+        0x1700d44b298126d6ULL, 0x4c1f56b0d9b3f517ULL, 0xc4efc366e6343422ULL, 0x40c7b018e71ec301ULL,
+        0x5d4392036f048449ULL, 0xb716f4b3b727b5f5ULL, 0x59c6bc20246dafbaULL, 0x4ea8f19cf5c2da1bULL,
+        0xb268a5c7a03ec4c7ULL, 0x3d386a8d6e211e57ULL, 0x0b21cb31421b2214ULL, 0x0e4ae7776bd47021ULL,
+        0xb716f4b3b727b5f5ULL, 0x56b87b3a85ca8485ULL, 0x83fad79e716adfcbULL, 0xb716f4b3b727b5f5ULL,
+        0x53e79813e98bec90ULL, 0xb716f4b3b727b5f5ULL, 0xd30b453966074443ULL, 0x6d39eadb6d779357ULL,
+        0x700afa1d5ee5d4a5ULL, 0xe055734d53a8dec5ULL, 0x90b2a3bb9c1bc854ULL, 0x7e65c31e0472d327ULL,
+        };
+        float stored[16];
+        for (int row = 0; row < 3; ++row) memcpy(stored + 3 * row, &m[row][0], 12);
+        memcpy(stored + 9, d, 12);
+        memcpy(stored + 12, e, 12);
+        stored[15] = float(ok);
+        result.errors += fault || ReferenceFloatFingerprint(stored, 16) != original[index];
+#else
+        const bool unordered = index == 0 || index == 4 || index == 13 ||
+                               index == 20 || index == 23 || index == 25;
+        const bool stalled = index == 9 || index == 10 || index == 15 || index == 18 || index == 28;
+        result.errors += fault || ok != (!unordered && !stalled) ||
+                         !(unordered ? EMUnorderedBasis(m) : EMBasis(m));
+#endif
+    } else {
+        result.errors += fault || !ok || !EMReconstruct(input, m, d, nullptr);
+    }
 }
 static EMResult EMQLGeneral() {EMResult r;for(int i=0;i<64;++i)for(int rotated=0;rotated<2;++rotated)EMQLObserve(r,i,0,rotated!=0);return r;}
 static EMResult EMQLRange() {EMResult r;const int powers[]={-140,-100,100,124};for(int p:powers)for(int i=0;i<32;++i)EMQLObserve(r,i,p,false);return r;}
@@ -173,20 +242,77 @@ static EMResult EMQLFailure() {
     EMResult r;for(int k=0;k<2;++k){const float identity[3][3]={{1,0,0},{0,1,0},{0,0,1}};EMMatrix m;EMSet(m,identity);float d[]={1,2,3},e[]={1,2,0};if(k)d[0]=EMFloat(0x7fc12345);else e[0]=EMFloat(0x7fc12345);bool fault=false;bool ok=EMQLCall(m,d,e,fault);++r.calls;r.faults+=fault;r.errors+=fault||ok;}
     return r;
 }
-static void EMEigenObserve(EMResult &result,const float input[3][3]) {
-    EMMatrix m;EMSet(m,input);EMMatrix before=m;bool fault=false;EMEigenCall(m,fault);++result.calls;result.faults+=fault;result.errors+=fault||!EMEigenMatches(input,m);
+static void EMEigenObserve(EMResult &result, const float input[3][3], int sample = -1) {
+    EMMatrix m;
+    EMSet(m, input);
+    bool fault = false;
+    EMEigenCall(m, fault);
+    ++result.calls;
+    result.faults += fault;
+    if (sample >= 0) {
+#if VXMATH_ENABLE_X87_EMULATION && !defined(VX_EIGEN_MATRIX_PROBE)
+        // Stored eigenvectors captured at the float exponent limits.
+        static const uint64_t original[] = {
+        0x1d5ddab1e2ec4292ULL, 0x52f1d38d8c3bd7f1ULL, 0x65d3adf3c2a0941bULL, 0xf0a6803f799bd45aULL,
+        0xf0a6803f799bd45aULL, 0x2a4751ecb65fd9f7ULL, 0x31f2fc3f6a6ec0c3ULL, 0x1081e5299cf096d8ULL,
+        0x1081e5299cf096d8ULL, 0xb366c8531eb90984ULL, 0x3a2fed3f46246938ULL, 0x1081e5299cf096d8ULL,
+        0x1081e5299cf096d8ULL, 0x1d5ddab1e2ec4292ULL, 0x52f1d38d8c3bd7f1ULL, 0x65d3adf3c2a0941bULL,
+        0xf0a6803f799bd45aULL, 0xf0a6803f799bd45aULL, 0x2a4751ecb65fd9f7ULL, 0x31f2fc3f6a6ec0c3ULL,
+        0x1081e5299cf096d8ULL, 0x1081e5299cf096d8ULL, 0xb366c8531eb90984ULL, 0x3a2fed3f46246938ULL,
+        0x1081e5299cf096d8ULL, 0x1081e5299cf096d8ULL, 0x1d5ddab1e2ec4292ULL, 0x52f1d38d8c3bd7f1ULL,
+        0x65d3adf3c2a0941bULL, 0xf0a6803f799bd45aULL, 0xf0a6803f799bd45aULL, 0x2a4751ecb65fd9f7ULL,
+        0x59e4c33eedb1f568ULL, 0x59e4c33eedb1f568ULL, 0x6ff232cb0d4a8ad8ULL, 0x344fd7c9b5edc9e2ULL,
+        0x344fd7c9b5edc9e2ULL, 0x6ff232cb0d4a8ad8ULL, 0x857ab44516725662ULL, 0x857ab44516725662ULL,
+        0x6ff232cb0d4a8ad8ULL, 0xc3c13b1cf222bec0ULL, 0x857ab44516725662ULL, 0x6ff232cb0d4a8ad8ULL,
+        };
+        float stored[3][3];
+        EMGet(m, stored);
+        result.errors += fault || ReferenceFloatFingerprint(stored[0], 9) != original[sample];
+#else
+        const bool unordered = sample < 32 && (sample % 13 == 7 || sample % 13 == 8 ||
+                                               sample % 13 == 11 || sample % 13 == 12);
+        result.errors += fault || !(unordered ? EMUnorderedBasis(m) : EMBasis(m));
+#endif
+        return;
+    }
+    float reduced[3][3];
+    memcpy(reduced, input, sizeof(reduced));
+    if (fabsf(input[0][2]) < FLT_EPSILON) reduced[0][2] = reduced[2][0] = 0;
+    result.errors += fault || !EMEigenMatches(reduced, m);
 }
 static EMResult EMEigenGeneral() {
     EMResult r;for(int i=0;i<64;++i){float a[3][3];EMInput(i,0,a);EMEigenObserve(r,a);}
     for(int kind=0;kind<4;++kind){float a[3][3]={};for(int i=0;i<3;++i)for(int j=0;j<3;++j)a[i][j]=kind==0?0:kind==1?(i==j?2.0f:0):kind==2?float((i+1)*(j+1)):float((i==j?2:0)-(i+1)*(j+1));EMEigenObserve(r,a);}return r;
 }
-static EMResult EMEigenRange() {EMResult r;const int powers[]={-140,-100,-24,100,124};for(int p:powers)for(int i=0;i<32;++i){float a[3][3];EMInput(i,p,a);EMEigenObserve(r,a);}return r;}
+static EMResult EMEigenRange() {EMResult r;const int powers[]={-140,-100,-24,100,124};for(int p:powers)for(int i=0;i<32;++i){float a[3][3];EMInput(i,p,a);EMEigenObserve(r,a,p == -140 ? i : -1);}return r;}
 static EMResult EMEigenExtremes() {
     EMResult r;const int powers[]={-149,-145,126,127};
-    for(int p:powers)for(int kind=0;kind<3;++kind){float a[3][3];for(int i=0;i<3;++i)for(int j=0;j<3;++j)a[i][j]=float(ldexp(kind==0?1:kind==1?(i==j?-1:1):(i==j?1:0),p));EMEigenObserve(r,a);}return r;
+    for(int p:powers)for(int kind=0;kind<3;++kind){float a[3][3];for(int i=0;i<3;++i)for(int j=0;j<3;++j)a[i][j]=float(ldexp(kind==0?1:kind==1?(i==j?-1:1):(i==j?1:0),p));EMEigenObserve(r,a,32 + r.calls);}return r;
 }
 static EMResult EMPipeline() {
-    EMResult r;for(int translated=0;translated<2;++translated)for(int p=-20;p<=20;p+=20){float points[17][3];for(int i=0;i<17;++i)for(int k=0;k<3;++k)points[i][k]=float(ldexp((i*(k+3))%17-8,p)+(translated?ldexp(k==1?-1:1,p+20):0));double covariance[3][3];EMCovModel(points,12,17,covariance);float input[3][3];for(int i=0;i<3;++i)for(int j=0;j<3;++j)input[i][j]=float(covariance[i][j]);EMMatrix m;bool fault=false;EMCovCall(m,points,12,17,fault);EMEigenCall(m,fault);++r.calls;r.faults+=fault;r.errors+=fault||!EMEigenMatches(input,m);}return r;
+    EMResult result;
+    for (int translated = 0; translated < 2; ++translated) for (int power : {-20, 0, 20}) {
+        float points[17][3];
+        for (int i = 0; i < 17; ++i) for (int k = 0; k < 3; ++k) {
+            const double offset = translated ? ldexp(k == 1 ? -1.0 : 1.0, power + 20) : 0;
+            points[i][k] = float(ldexp((i * (k + 3)) % 17 - 8, power) + offset);
+        }
+        EMMatrix m;
+        bool fault = false;
+        EMCovCall(m, points, 12, 17, fault);
+        float input[3][3];
+        EMGet(m, input);
+        if (fabsf(input[0][2]) < FLT_EPSILON) input[0][2] = input[2][0] = 0;
+        EMEigenCall(m, fault);
+        ++result.calls;
+        result.faults += fault;
+        result.errors += fault || !EMEigenMatches(input, m);
+        if (translated) {
+            for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j)
+                result.errors += m[i][j] != float(i == j);
+        }
+    }
+    return result;
 }
 static EMResult EMFootprint() {
     EMResult r;
@@ -212,19 +338,19 @@ static EMResult EMFootprint() {
 static void EMCheck(EMResult r,int calls){EXPECT_EQ(r.calls,calls);EXPECT_EQ(r.errors,0);EXPECT_EQ(r.faults,0);}
 TEST(EigenMatrixReference,CovarianceUsesPopulationNormalization){EMCheck(EMCovOrdinary(),20);}
 TEST(EigenMatrixReference,CovarianceSupportsByteStridesAndAliasedSource){EMCheck(EMCovLayouts(),148);}
-TEST(EigenMatrixReference,CovariancePreservesTranslatedSmallVariances){EMCheck(EMCovRange(),13);}
+TEST(EigenMatrixReference,CovarianceMatchesOriginalRawMomentStores){EMCheck(EMCovRange(),13);}
 TEST(EigenMatrixReference,ZeroCountProducesUndefinedCovarianceWithoutReadingPoints){EMCheck(EMZeroCount(),1);}
 TEST(EigenMatrixReference,TridiagonalReconstructsSymmetricInput){EMCheck(EMTriOrdinary(),64);}
-TEST(EigenMatrixReference,TridiagonalPreservesTinyAndLargeOffDiagonalTerms){EMCheck(EMTriRange(),80);}
+TEST(EigenMatrixReference,TridiagonalUsesAbsoluteCouplingThreshold){EMCheck(EMTriRange(),80);}
 TEST(EigenMatrixReference,TridiagonalUsesUpperTriangleAndBothHouseholderBranches){EMCheck(EMTriBranches(),5);}
 TEST(EigenMatrixReference,QLLeavesDiagonalOrderAndUnusedSentinelAlone){EMCheck(EMQLDiagonal(),4);}
 TEST(EigenMatrixReference,QLAccumulatesRotationsIntoSuppliedBasis){EMCheck(EMQLGeneral(),128);}
-TEST(EigenMatrixReference,QLAvoidsFloatShiftAndRotationOverflow){EMCheck(EMQLRange(),128);}
+TEST(EigenMatrixReference,QLPreservesFloatStoresAcrossExponents){EMCheck(EMQLRange(),128);}
 TEST(EigenMatrixReference,QLReportsNonconvergenceForUnorderedInputs){EMCheck(EMQLFailure(),2);}
 TEST(EigenMatrixReference,EigenStuffProducesOrthonormalEigenvectorsForDegenerateSpectra){EMCheck(EMEigenGeneral(),68);}
-TEST(EigenMatrixReference,EigenStuffPreservesSpectrumAcrossScales){EMCheck(EMEigenRange(),160);}
-TEST(EigenMatrixReference,EigenStuffPreservesDirectionsAtFiniteFloatLimits){EMCheck(EMEigenExtremes(),12);}
-TEST(EigenMatrixReference,CovarianceEigenPipelinePreservesTranslatedPrincipalAxes){EMCheck(EMPipeline(),6);}
+TEST(EigenMatrixReference,EigenStuffUsesReducedSpectrumAcrossScales){EMCheck(EMEigenRange(),160);}
+TEST(EigenMatrixReference,EigenStuffMatchesOriginalAtFiniteFloatLimits){EMCheck(EMEigenExtremes(),12);}
+TEST(EigenMatrixReference,CovarianceEigenPipelineUsesStoredMoments){EMCheck(EMPipeline(),6);}
 #if defined(_WIN32)
 TEST(EigenMatrixReference,RespectReadonlyPointsAndExactObjectAndArrayFootprints){EMCheck(EMFootprint(),64);}
 #endif

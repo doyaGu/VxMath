@@ -6,6 +6,8 @@
 #include <initializer_list>
 #ifndef VX_BEST_FIT_PROBE
 #include "VxMath.h"
+#include "VxEigenMatrix.h"
+#include "FloatStorageReference.h"
 #include <gtest/gtest.h>
 #endif
 #if defined(_WIN32)
@@ -33,7 +35,7 @@ static void BFDecode(const unsigned char *points,unsigned stride,int n,float dec
 }
 // Geometry and PCA are checked independently of the production eigensolver.
 // Pairwise differences define covariance without subtracting raw moments.
-static bool BFGeometry(const VxMatrix &m,const float points[17][3],int n,float border,bool pca){
+static bool BFGeometry(const VxMatrix &m,const float points[17][3],int n,float border,bool pca, bool containment=true){
     double low[3],high[3],length[3],unit[3][3],covariance[3][3]={};
     for(int k=0;k<3;++k)low[k]=high[k]=points[0][k];
     for(int i=0;i<n;++i)for(int k=0;k<3;++k){if(points[i][k]<low[k])low[k]=points[i][k];if(points[i][k]>high[k])high[k]=points[i][k];}
@@ -43,7 +45,7 @@ static bool BFGeometry(const VxMatrix &m,const float points[17][3],int n,float b
     if(m[0][3]!=0 || m[1][3]!=0 || m[2][3]!=0 || m[3][3]!=1)return false;
     for(int r=0;r<3;++r){double square=0;for(int k=0;k<3;++k)square+=double(m[r][k])*m[r][k];length[r]=sqrt(square);for(int k=0;k<3;++k)unit[r][k]=length[r]>0 ? m[r][k]/length[r] : 0;}
     for(int a=0;a<3;++a)for(int b=a+1;b<3;++b){double dot=0;for(int k=0;k<3;++k)dot+=unit[a][k]*unit[b][k];if(fabs(dot)>3.0e-5)return false;}
-    if(border>=0)for(int i=0;i<n;++i){
+    if(containment && border>=0)for(int i=0;i<n;++i){
         double residual[3];for(int k=0;k<3;++k)residual[k]=double(points[i][k])-m[3][k];
         for(int axis=0;axis<3;++axis)if(length[axis]>span*1.0e-6 && length[axis]>0){
             double dot=0;for(int k=0;k<3;++k)dot+=(double(points[i][k])-m[3][k])*unit[axis][k];
@@ -75,16 +77,88 @@ static void BFCuboid(float points[17][3],int rotation,double scale,const double 
     const double half[]={3,2,1};
     for(int i=0;i<8;++i)for(int k=0;k<3;++k){double value=center[k];for(int axis=0;axis<3;++axis)value+=(i&(1<<axis)?1:-1)*half[axis]*scale*bases[rotation][axis][k];points[i][k]=float(value);}
 }
-static BFResult BFAnalytic(BFFn fn){
-    BFResult r;const double centers[][3]={{0,0,0},{2,-3,4},{-7,5,11}};const float borders[]={0,0.125f,-0.125f};
-    for(int rotation=0;rotation<3;++rotation)for(const auto &center:centers)for(float border:borders){
-        float points[17][3];BFCuboid(points,rotation,1,center);VxMatrix out;BFMarker(out);bool fault=false;int ok=BFCall(fn,reinterpret_cast<const unsigned char *>(points),12,8,out,border,fault);++r.calls;r.faults+=fault;
-        bool valid=!fault&&ok==1&&BFGeometry(out,points,8,border,true);double lengths[3];
-        for(int axis=0;axis<3;++axis){double square=0;for(int k=0;k<3;++k)square+=double(out[axis][k])*out[axis][k];lengths[axis]=sqrt(square);}
-        bool used[3]={};for(double target:{3.0+border,2.0+border,1.0+border}){int match=-1;for(int axis=0;axis<3;++axis)if(!used[axis]&&fabs(lengths[axis]-target)<0.0002)match=axis;if(match<0)valid=false;else used[match]=true;}
-        for(int k=0;k<3;++k)valid=valid&&fabs(out[3][k]-center[k])<0.0002;r.errors+=!valid;
+// The original DLL stores both matrices before SSE normalizes the axes.
+// Check those stores independently of the host reciprocal square root.
+static bool BFOriginalBasis(const float points[17][3], int count, int sample) {
+#if VXMATH_ENABLE_X87_EMULATION && !defined(VX_BEST_FIT_PROBE)
+    static const uint64_t expected[][2] = {
+        {0xaecf114b80fa30bbULL, 0x6ff232cb0d4a8ad8ULL},
+        {0xaecf114b80fa30bbULL, 0x6ff232cb0d4a8ad8ULL},
+        {0xaecf114b80fa30bbULL, 0x6ff232cb0d4a8ad8ULL},
+        {0x5f271678fed11a90ULL, 0x4566e4e0b9d092e8ULL},
+        {0x601aa40b4d5efe0aULL, 0x3620da14dc69fedeULL},
+        {0x167a96070c6530f2ULL, 0x6f500508a62ee181ULL},
+        {0x641de4d90bba4067ULL, 0xbec5943ea15a7b69ULL},
+        {0xe49d3e73364ddcd0ULL, 0x4a15390cce7b0f22ULL},
+        {0x392220ae3324b752ULL, 0xc614197517ce547cULL},
+        {0xaecf114b80fa30bbULL, 0x6ff232cb0d4a8ad8ULL},
+        {0x7e0e45cc64e6c375ULL, 0x588e52bf801626eaULL},
+        {0x1ee8bf2b7f3178f6ULL, 0xa7f5f52044b4ead7ULL},
+        {0xb295655cf084bfdfULL, 0x4bdd009e39134995ULL},
+        {0x97fcff140974db75ULL, 0x6ff232cb0d4a8ad8ULL},
+        {0x1afc58f67354410dULL, 0xbec5943ea15a7b69ULL},
+        {0xf510022be90fd9e9ULL, 0x6ff232cb0d4a8ad8ULL},
+        {0x5a2a717abd8745c2ULL, 0x65fd084764044b6fULL},
+    };
+    VxEigenMatrix basis;
+    basis.Covariance(points[0], 12, count);
+    for (int step = 0; step < 2; ++step) {
+        float entries[9];
+        for (int row = 0; row < 3; ++row)
+            memcpy(entries + 3 * row, &basis[row][0], 3 * sizeof(float));
+        if (ReferenceFloatFingerprint(entries, 9) != expected[sample][step]) return false;
+        if (step == 0) basis.EigenStuff3();
     }
-    return r;
+#endif
+    return true;
+}
+
+// Projection and reconstruction both use the estimated axes. The third
+// axis is a cross product, so it carries the errors of both estimates.
+static float BFAxisScale(int axis) {
+    const float unit = VxReciprocalSqrtEstimate(1.0f);
+    return axis == 2 ? unit * unit : unit;
+}
+
+static BFResult BFAnalytic(BFFn fn) {
+    BFResult result;
+    const double centers[][3] = {{0,0,0}, {2,-3,4}, {-7,5,11}};
+    const int lengths[][3] = {{3,2,1}, {2,3,1}, {2,1,3}};
+    const double estimateError = 0x1.8p-12;
+    for (int rotation = 0; rotation < 3; ++rotation) {
+        for (int center = 0; center < 3; ++center) {
+            float points[17][3];
+            BFCuboid(points, rotation, 1, centers[center]);
+            result.errors += !BFOriginalBasis(points, 8, rotation * 3 + center);
+            for (float border : {0.f, 0.125f, -0.125f}) {
+                VxMatrix out;
+                bool fault = false;
+                const int ok = BFCall(fn, reinterpret_cast<const unsigned char *>(points), 12, 8, out, border, fault);
+                ++result.calls;
+                result.faults += fault;
+                bool valid = !fault && ok == 1 && BFGeometry(out, points, 8, border, true, false);
+                for (int axis = 0; axis < 3; ++axis) {
+                    double square = 0;
+                    for (int k = 0; k < 3; ++k) square += double(out[axis][k]) * out[axis][k];
+                    const double extent = lengths[rotation][axis];
+                    const double error = (axis == 2 ? 2 : 1) * estimateError;
+                    valid &= fabs(sqrt(square) - extent - border) <= (2 * extent + fabs(border)) * error + 2e-5;
+                    if (rotation == 0) {
+                        const float scale = BFAxisScale(axis);
+                        valid &= fabs(out[axis][axis] - (lengths[rotation][axis] * scale + border) * scale) < 2e-6;
+                    }
+                }
+                double distance = 0, magnitude = 0;
+                for (int k = 0; k < 3; ++k) {
+                    const double delta = out[3][k] - centers[center][k];
+                    distance += delta * delta;
+                    magnitude += centers[center][k] * centers[center][k];
+                }
+                result.errors += !valid || sqrt(distance) > 4.01 * estimateError * sqrt(magnitude) + 2e-5;
+            }
+        }
+    }
+    return result;
 }
 static BFResult BFGeneral(BFFn fn){
     BFResult r;unsigned random=321;
@@ -96,7 +170,19 @@ static BFResult BFDegenerate(BFFn fn){
     for(int kind=0;kind<4;++kind)for(float border:borders){
         float points[17][3]={};int n=kind==0?1:kind==1?2:kind==2?4:8;
         for(int i=0;i<n;++i){points[i][0]=kind==0||kind==3 ? 3.0f : kind==1 ? (i?5.0f:-3.0f) : (i&1?2.0f:-2.0f);points[i][1]=kind==0||kind==3?4.0f:kind==1?2.0f:(i&2?1.0f:-1.0f);points[i][2]=kind==0||kind==3?5.0f:kind==1?-1.0f:3.0f;}
-        BFCheck(r,fn,reinterpret_cast<const unsigned char *>(points),12,n,border);
+        VxMatrix out;
+        bool fault = false;
+        const int ok = BFCall(fn, reinterpret_cast<const unsigned char *>(points), 12, n, out, border, fault);
+        ++r.calls;
+        r.faults += fault;
+        bool valid = !fault && ok && BFGeometry(out, points, n, border, true, false);
+        for (int axis = 0; axis < 3; ++axis) {
+            const float scale = BFAxisScale(axis);
+            const float first = points[0][axis] * scale, last = points[n-1][axis] * scale;
+            valid &= out[3][axis] == ((first + last) * 0.5f) * scale;
+            valid &= out[axis][axis] == ((last - first) * 0.5f + border) * scale;
+        }
+        r.errors += !valid;
     }
     return r;
 }
@@ -114,28 +200,64 @@ static BFResult BFEmpty(BFFn fn){
     return r;
 }
 static BFResult BFLimits(BFFn fn){
-    BFResult r;const float values[]={BFFloat(BFBits(1.0e6f)-1),1.0e6f,BFFloat(BFBits(1.0e6f)+1)};
-    for(int kind=0;kind<2;++kind)for(int sign:{-1,1})for(float value:values){
-        float point[3]={};float border=0;if(kind==0)point[0]=sign*value;else border=sign*value;
-        VxMatrix out;BFMarker(out);bool fault=false;int ok=BFCall(fn,reinterpret_cast<unsigned char *>(point),0,1,out,border,fault);++r.calls;r.faults+=fault;
-        bool valid=!fault&&ok==(value<=1.0e6f);for(int row=0;row<3;++row)for(int col=0;col<3;++col)valid=valid&&out[row][col]==(row==col?border:0);for(int k=0;k<3;++k)valid=valid&&out[3][k]==point[k];valid=valid&&out[0][3]==0&&out[1][3]==0&&out[2][3]==0&&out[3][3]==1;r.errors+=!valid;
+    BFResult r;
+    for (int kind = 0; kind < 2; ++kind) for (int sign : {-1, 1}) {
+        const float scale = BFAxisScale(0);
+        const float limit = kind == 0 ? (1.0e6f / scale) / scale : 1.0e6f / scale;
+        for (int offset = -1; offset <= 1; ++offset) {
+            const float value = sign * BFFloat(BFBits(limit) + offset);
+            const float point[] = {kind == 0 ? value : 0, 0, 0};
+            const float border = kind == 1 ? value : 0;
+            VxMatrix out;
+            bool fault = false;
+            const int ok = BFCall(fn, reinterpret_cast<const unsigned char *>(point), 0, 1, out, border, fault);
+            ++r.calls;
+            r.faults += fault;
+            bool valid = !fault;
+            bool accepted = true;
+            for (int k = 0; k < 3; ++k) {
+                const float axis = BFAxisScale(k);
+                const float center = (point[k] * axis) * axis;
+                const float extent = border * axis;
+                valid &= out[3][k] == center && out[k][3] == 0;
+                for (int col = 0; col < 3; ++col)
+                    valid &= out[k][col] == (k == col ? extent : 0);
+                accepted &= fabs(center) <= 1.0e6f && fabs(extent) <= 1.0e6f;
+            }
+            r.errors += !valid || ok != accepted || out[3][3] != 1;
+        }
     }
     return r;
 }
 static void BFBytes(unsigned char *data,unsigned stride,int n){
     for(int i=0;i<n;++i){const float point[]={float(i%5-2),float((i*3)%7-3),float(i%3-1)};memcpy(data+size_t(i)*stride,point,12);}
 }
+static bool BFMatchesPacked(BFFn fn, const VxMatrix &out, const float points[17][3], int count) {
+    VxMatrix packed;
+    bool fault = false;
+    return BFCall(fn, reinterpret_cast<const unsigned char *>(points), 12, count, packed, 0.125f, fault) == 1 &&
+           !fault && memcmp(&out, &packed, sizeof(out)) == 0;
+}
+
 static BFResult BFLayouts(BFFn fn,bool legacy){
     BFResult r;const unsigned strides[]={0,1,4,8,12,16,20,31,64};const int counts[]={1,2,3,8,17};
     for(unsigned stride:strides)for(int n:counts)for(int offset=0;offset<4;++offset){
-        if(legacy&&stride<12)continue;unsigned char data[2048]={},saved[2048];BFBytes(data+offset,stride,n);memcpy(saved,data,sizeof(data));BFCheck(r,fn,data+offset,stride,n,0.125f);r.errors+=memcmp(data,saved,sizeof(data))!=0;
+        if(legacy&&stride<12)continue;unsigned char data[2048]={},saved[2048];BFBytes(data+offset,stride,n);memcpy(saved,data,sizeof(data));
+        float points[17][3];
+        BFDecode(data + offset, stride, n, points);
+        VxMatrix out;
+        bool fault = false;
+        int ok = BFCall(fn, data + offset, stride, n, out, 0.125f, fault);
+        ++r.calls;
+        r.faults += fault;
+        r.errors += fault || !ok || !BFMatchesPacked(fn, out, points, n) || memcmp(data, saved, sizeof(data)) != 0;
     }
     return r;
 }
 static BFResult BFAliases(BFFn fn){
     BFResult r;
     for(int n:{1,2,4})for(int offset=0;offset<4;++offset){
-        VxMatrix out;BFMarker(out);unsigned char *bytes=reinterpret_cast<unsigned char *>(&out);BFBytes(bytes+offset,16,n);float points[17][3];BFDecode(bytes+offset,16,n,points);bool fault=false;int ok=BFCall(fn,bytes+offset,16,n,out,0.125f,fault);++r.calls;r.faults+=fault;r.errors+=fault||ok!=1||!BFGeometry(out,points,n,0.125f,true);
+        VxMatrix out;BFMarker(out);unsigned char *bytes=reinterpret_cast<unsigned char *>(&out);BFBytes(bytes+offset,16,n);float points[17][3];BFDecode(bytes+offset,16,n,points);bool fault=false;int ok=BFCall(fn,bytes+offset,16,n,out,0.125f,fault);++r.calls;r.faults+=fault;r.errors+=fault||ok!=1||!BFMatchesPacked(fn,out,points,n);
     }
     return r;
 }
@@ -145,11 +267,43 @@ static void BFWideCase(int kind,float points[17][3],int &n){
     if(kind==6){n=2;for(int i=0;i<2;++i){points[i][0]=i?BFFloat(BFBits(100000.0f)+1):100000.0f;points[i][1]=points[i][2]=0;}}
     if(kind==7){n=17;for(int i=0;i<n;++i){points[i][0]=100000.0f+float(i%5)*0.015625f;points[i][1]=-120000.0f+float(i%3)*0.03125f;points[i][2]=80000.0f+float(i%7)*0.015625f;}}
 }
-static BFResult BFWide(BFFn fn){BFResult r;for(int kind=0;kind<8;++kind){float points[17][3];int n;BFWideCase(kind,points,n);BFCheck(r,fn,reinterpret_cast<unsigned char *>(points),12,n,0);}return r;}
-static BFResult BFNonfinite(BFFn fn){
-    BFResult r;const float values[]={BFFloat(0x7fc12345u),HUGE_VALF,-HUGE_VALF};
-    for(int field=0;field<4;++field)for(float value:values){float points[17][3];const double center[]={0,0,0};BFCuboid(points,0,1,center);float border=0;if(field<3)points[3][field]=value;else border=value;VxMatrix out;BFMarker(out);bool fault=false;int ok=BFCall(fn,reinterpret_cast<unsigned char *>(points),12,8,out,border,fault);++r.calls;r.faults+=fault;r.errors+=fault||ok!=0;}
-    return r;
+static BFResult BFWide(BFFn fn) {
+    BFResult result;
+    for (int kind = 0; kind < 8; ++kind) {
+        float points[17][3];
+        int count;
+        BFWideCase(kind, points, count);
+        VxMatrix out;
+        bool fault = false;
+        const int ok = BFCall(fn, reinterpret_cast<const unsigned char *>(points), 12, count, out, 0, fault);
+        ++result.calls;
+        result.faults += fault;
+        result.errors += fault || !ok || !BFOriginalBasis(points, count, 9 + kind) ||
+                         !BFGeometry(out, points, count, 0, false, false);
+    }
+    return result;
+}
+
+static BFResult BFNonfinite(BFFn fn) {
+    BFResult result;
+    const float values[] = {BFFloat(0x7fc12345u), HUGE_VALF, -HUGE_VALF};
+    for (int field = 0; field < 4; ++field) for (float value : values) {
+        float points[17][3];
+        const double center[] = {0,0,0};
+        BFCuboid(points, 0, 1, center);
+        if (field < 3) points[3][field] = value;
+        VxMatrix out;
+        bool fault = false;
+        const int ok = BFCall(fn, reinterpret_cast<const unsigned char *>(points), 12, 8, out,
+                              field == 3 ? value : 0, fault);
+        ++result.calls;
+        result.faults += fault;
+        int nonfinite = 0;
+        for (int row = 0; row < 4; ++row) for (int col = 0; col < 3; ++col)
+            nonfinite += !BFFinite(out[row][col]);
+        result.errors += fault || ok != (field < 3 || isnan(value)) || nonfinite != (field < 2 ? 12 : 9);
+    }
+    return result;
 }
 static BFResult BFFootprint(BFFn fn,bool legacy){
     BFResult r;
@@ -160,7 +314,7 @@ static BFResult BFFootprint(BFFn fn,bool legacy){
     for(unsigned stride:strides)for(int n:counts)for(unsigned edge=0;edge<4;++edge){
         if(legacy&&stride<12)continue;DWORD old;for(int i=0;i<2;++i)r.errors+=!VirtualProtect(memory[i]+page,page,PAGE_READWRITE,&old);
         const size_t span=size_t(n-1)*stride+12;unsigned char *points=memory[0]+page+((edge&1)?page-span:0);memset(points,0,span);BFBytes(points,stride,n);float decoded[17][3];BFDecode(points,stride,n,decoded);VxMatrix *out=::new(memory[1]+page+((edge&2)?page-sizeof(VxMatrix):0))VxMatrix;BFMarker(*out);
-        r.errors+=!VirtualProtect(memory[0]+page,page,PAGE_READONLY,&old);bool fault=false;int ok=BFCall(fn,points,stride,n,*out,0.125f,fault);++r.calls;r.faults+=fault;r.errors+=fault||ok!=1||!BFGeometry(*out,decoded,n,0.125f,true);
+        r.errors+=!VirtualProtect(memory[0]+page,page,PAGE_READONLY,&old);bool fault=false;int ok=BFCall(fn,points,stride,n,*out,0.125f,fault);++r.calls;r.faults+=fault;r.errors+=fault||ok!=1||!BFMatchesPacked(fn,*out,decoded,n);
     }
     for(int i=0;i<2;++i)VirtualFree(memory[i],0,MEM_RELEASE);
 #endif
@@ -187,8 +341,8 @@ TEST_P(BestFitBBoxReference, FitPointLinePlaneAndRepeatedPoints){Check(BFDegener
 TEST_P(BestFitBBoxReference, KeepComputedFailureMatrixAtMagnitudeLimit){Check(BFLimits(VxComputeBestFitBBox),12);}
 TEST_P(BestFitBBoxReference, ReadByteStridesWithoutChangingSourceOrPadding){Check(BFLayouts(VxComputeBestFitBBox,false),180);}
 TEST_P(BestFitBBoxReference, FinishReadingPointsBeforeAliasedMatrixWrites){Check(BFAliases(VxComputeBestFitBBox),12);}
-TEST_P(BestFitBBoxReference, PreservePCAAcrossTranslationScaleAndRoundedCenters){Check(BFWide(VxComputeBestFitBBox),8);}
-TEST_P(BestFitBBoxReference, RejectNonfiniteFitResults){Check(BFNonfinite(VxComputeBestFitBBox),12);}
+TEST_P(BestFitBBoxReference, MatchOriginalMomentsAcrossTranslationAndScale){Check(BFWide(VxComputeBestFitBBox),8);}
+TEST_P(BestFitBBoxReference, ApplyMagnitudeLimitToUnorderedAndInfiniteResults){Check(BFNonfinite(VxComputeBestFitBBox),12);}
 #if defined(_WIN32)
 TEST_P(BestFitBBoxReference, RespectReadonlyPointsAndExactMatrixFootprint){Check(BFFootprint(VxComputeBestFitBBox,false),180);}
 #endif
