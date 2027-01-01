@@ -665,6 +665,21 @@ vx_add_test(EigenMatrixScalarLifetimeTest SOURCES EigenMatrixLifetimeTest.cpp)
 target_compile_definitions(EigenMatrixScalarLifetimeTest PRIVATE VX_SIMD_NONE=1)
 vx_copy_runtime_dependencies(EigenMatrixScalarLifetimeTest)
 
+# Exercise both link orders of consumers built with and without constexpr loops.
+foreach (_std IN ITEMS 11 17)
+    add_library(EstimateConsumer${_std} OBJECT EstimateConsumer.cpp)
+    set_target_properties(EstimateConsumer${_std} PROPERTIES CXX_STANDARD ${_std} CXX_STANDARD_REQUIRED YES)
+    target_include_directories(EstimateConsumer${_std} PRIVATE "${VXMATH_INCLUDE_DIR}")
+    target_compile_definitions(EstimateConsumer${_std} PRIVATE VX_LIB VX_SIMD_NONE=1
+            VX_ESTIMATE_CONSUMER=Estimate${_std})
+endforeach ()
+add_executable(ReciprocalSqrtLinkTest ReciprocalSqrtLinkTest.cpp)
+target_link_libraries(ReciprocalSqrtLinkTest PRIVATE EstimateConsumer11 EstimateConsumer17)
+add_test(NAME ReciprocalSqrtLinkTest COMMAND ReciprocalSqrtLinkTest)
+add_executable(ReciprocalSqrtReverseLinkTest ReciprocalSqrtLinkTest.cpp)
+target_link_libraries(ReciprocalSqrtReverseLinkTest PRIVATE EstimateConsumer17 EstimateConsumer11)
+add_test(NAME ReciprocalSqrtReverseLinkTest COMMAND ReciprocalSqrtReverseLinkTest)
+
 vx_add_test(VectorNormalizationReferenceTest SOURCES VectorNormalizationReferenceTest.cpp)
 vx_copy_runtime_dependencies(VectorNormalizationReferenceTest)
 
