@@ -801,8 +801,9 @@ XBOOL VxComputeBestFitBBox(const XBYTE *Points, XDWORD Stride, int Count, VxMatr
         work[3][r] = origin[r];
     }
     work[3][3] = 1;
-    work[0].Normalize();
-    work[1].Normalize();
+    // Projection and reconstruction require unit axes on the 32-bit path too.
+    work[0] = Normalize(work[0]);
+    work[1] = Normalize(work[1]);
     work[2][0] = work[0][1] * work[1][2] - work[0][2] * work[1][1];
     work[2][1] = work[0][2] * work[1][0] - work[0][0] * work[1][2];
     work[2][2] = work[0][0] * work[1][1] - work[0][1] * work[1][0];
