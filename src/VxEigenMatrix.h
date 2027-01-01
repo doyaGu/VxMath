@@ -31,6 +31,36 @@ public:
             yz += y * z;
             if (i + 1 < count) cursor += stride;
         }
+        StoreCovariance(count, sx, sy, sz, xx, yy, zz, xy, xz, yz);
+    }
+
+#if defined(VX_SIMD_SSE)
+    void CovarianceSIMD(const XBYTE *points, XDWORD stride, XDWORD count) {
+        // Parallelize independent moments, never the reduction over points.
+        __m128 sum = _mm_setzero_ps();
+        __m128 squares = _mm_setzero_ps();
+        __m128 products = _mm_setzero_ps();
+        for (XDWORD i = 0; i < count; ++i) {
+            float point[3];
+            memcpy(point, points, sizeof(point));
+            const __m128 xyz = VxSIMDLoadFloat3(point);
+            const __m128 yzx = _mm_shuffle_ps(xyz, xyz, _MM_SHUFFLE(3, 0, 2, 1));
+            sum = _mm_add_ps(sum, xyz);
+            squares = _mm_add_ps(squares, _mm_mul_ps(xyz, xyz));
+            products = _mm_add_ps(products, _mm_mul_ps(xyz, yzx));
+            if (i + 1 < count) points += stride;
+        }
+        float s[4], q[4], p[4];
+        _mm_storeu_ps(s, sum);
+        _mm_storeu_ps(q, squares);
+        _mm_storeu_ps(p, products);
+        StoreCovariance(count, s[0], s[1], s[2], q[0], q[1], q[2], p[0], p[2], p[1]);
+    }
+#endif
+
+private:
+    void StoreCovariance(XDWORD count, float sx, float sy, float sz, float xx, float yy, float zz,
+                         float xy, float xz, float yz) {
         const float inverse = 1.0f / count;
         const float mx = sx * inverse, my = sy * inverse, mz = sz * inverse;
         // For very large finite inputs the stored moment can overflow
@@ -49,6 +79,7 @@ public:
         m_Data[0][3] = m_Data[1][3] = m_Data[2][3] = 0;
     }
 
+public:
     void Tridiagonal(float *const diagonal, float *const offDiagonal) {
         const float a01 = m_Data[0][1], a02 = m_Data[0][2];
         const float a11 = m_Data[1][1], a12 = m_Data[1][2], a22 = m_Data[2][2];

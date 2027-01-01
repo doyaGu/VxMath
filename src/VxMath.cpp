@@ -26,6 +26,11 @@ static XBOOL IndexedCopyScalarImpl(const VxStridedData &Dst, const VxStridedData
 static XBOOL PtInRectScalarImpl(CKRECT *rect, CKPOINT *pt);
 static XBOOL TransformBox2DScalarCore(const VxMatrix &World_ProjectionMat, const VxBbox &box, VxRect *ScreenSize, VxRect *Extents, VXCLIP_FLAGS &OrClipFlags, VXCLIP_FLAGS &AndClipFlags);
 static void ProjectBoxZExtentsScalarCore(const VxMatrix &World_ProjectionMat, const VxBbox &box, float &ZhMin, float &ZhMax);
+static void CovarianceScalar(VxEigenMatrix &matrix, const XBYTE *points, XDWORD stride, XDWORD count) {
+    matrix.Covariance(reinterpret_cast<const float *>(points), stride, count);
+}
+
+static void ProjectPointsToAxesExtentsScalar(const XBYTE *Points, XDWORD Stride, int Count, const VxMatrix &axes, VxVector &low, VxVector &high);
 
 static inline float VxScreenReciprocalAbs(float w) {
 #if defined(VX_SIMD_SSE)
@@ -73,6 +78,34 @@ static void ProjectBoxZExtentsSIMDCore(const VxMatrix &World_ProjectionMat, cons
     VxSIMDProjectBoxZExtents(&World_ProjectionMat, &box, &ZhMin, &ZhMax);
 }
 
+static void CovarianceSIMD(VxEigenMatrix &matrix, const XBYTE *points, XDWORD stride, XDWORD count) {
+    matrix.CovarianceSIMD(points, stride, count);
+}
+
+static void ProjectPointsToAxesExtentsSIMD(const XBYTE *Points, XDWORD Stride, int Count, const VxMatrix &axes, VxVector &low, VxVector &high) {
+    // Project onto all three axes at once. The input may be unaligned and
+    // the final point may have only twelve readable bytes.
+    const __m128 ax = _mm_set_ps(0, axes[2][0], axes[1][0], axes[0][0]);
+    const __m128 ay = _mm_set_ps(0, axes[2][1], axes[1][1], axes[0][1]);
+    const __m128 az = _mm_set_ps(0, axes[2][2], axes[1][2], axes[0][2]);
+    __m128 minimum = VxSIMDLoadFloat3(&low.x);
+    __m128 maximum = VxSIMDLoadFloat3(&high.x);
+    const XBYTE *cursor = Points;
+    for (int i = 0; i < Count; ++i) {
+        float point[3];
+        memcpy(point, cursor, sizeof(point));
+        const __m128 x = _mm_mul_ps(_mm_set1_ps(point[0]), ax);
+        const __m128 z = _mm_mul_ps(_mm_set1_ps(point[2]), az);
+        const __m128 y = _mm_mul_ps(_mm_set1_ps(point[1]), ay);
+        const __m128 projection = _mm_add_ps(_mm_add_ps(x, z), y);
+        // Keep the previous value on ties and unordered comparisons.
+        minimum = _mm_min_ps(projection, minimum);
+        maximum = _mm_max_ps(projection, maximum);
+        if (i + 1 < Count) cursor += Stride;
+    }
+    VxSIMDStoreFloat3(&low.x, minimum);
+    VxSIMDStoreFloat3(&high.x, maximum);
+}
 #endif
 
 static void InterpolateFloatArray_ScalarImpl(void *Res, void *array1, void *array2, float factor, int count) {
@@ -138,6 +171,8 @@ typedef XBOOL (*VxIndexedCopyDispatchFn)(const VxStridedData &, const VxStridedD
 typedef XBOOL (*VxPtInRectDispatchFn)(CKRECT *, CKPOINT *);
 typedef XBOOL (*VxTransformBox2DCoreDispatchFn)(const VxMatrix &, const VxBbox &, VxRect *, VxRect *, VXCLIP_FLAGS &, VXCLIP_FLAGS &);
 typedef void (*VxProjectBoxZExtentsCoreDispatchFn)(const VxMatrix &, const VxBbox &, float &, float &);
+typedef void (*VxCovarianceDispatchFn)(VxEigenMatrix &, const XBYTE *, XDWORD, XDWORD);
+typedef void (*VxProjectPointsToAxesExtentsDispatchFn)(const XBYTE *, XDWORD, int, const VxMatrix &, VxVector &, VxVector &);
 
 #if defined(VX_SIMD_SSE)
 void InterpolateFloatArray_SIMDImpl(void *Res, void *array1, void *array2, float factor, int count) {
@@ -170,6 +205,8 @@ struct VxMathDispatchTable {
     VxPtInRectDispatchFn ptInRect;
     VxTransformBox2DCoreDispatchFn transformBox2DCore;
     VxProjectBoxZExtentsCoreDispatchFn projectBoxZExtentsCore;
+    VxCovarianceDispatchFn covariance;
+    VxProjectPointsToAxesExtentsDispatchFn projectPointsToAxesExtents;
 };
 
 const VxMathDispatchTable kVxMathDispatchScalar = {
@@ -180,7 +217,9 @@ const VxMathDispatchTable kVxMathDispatchScalar = {
     IndexedCopyScalarImpl,
     PtInRectScalarImpl,
     TransformBox2DScalarCore,
-    ProjectBoxZExtentsScalarCore
+    ProjectBoxZExtentsScalarCore,
+    CovarianceScalar,
+    ProjectPointsToAxesExtentsScalar
 };
 
 #if defined(VX_SIMD_SSE)
@@ -192,7 +231,9 @@ const VxMathDispatchTable kVxMathDispatchSIMD = {
     IndexedCopySIMDImpl,
     PtInRectSIMDImpl,
     TransformBox2DSIMDCore,
-    ProjectBoxZExtentsSIMDCore
+    ProjectBoxZExtentsSIMDCore,
+    CovarianceSIMD,
+    ProjectPointsToAxesExtentsSIMD
 };
 #endif
 
@@ -669,6 +710,21 @@ static XBOOL PtInRectScalarImpl(CKRECT *rect, CKPOINT *pt) {
     return pt->y <= rect->bottom && pt->y >= rect->top;
 }
 
+static void ProjectPointsToAxesExtentsScalar(const XBYTE *Points, XDWORD Stride, int Count, const VxMatrix &axes, VxVector &low, VxVector &high) {
+    const XBYTE *cursor = Points;
+    for (int i = 0; i < Count; ++i) {
+        VxVector point;
+        memcpy(&point, cursor, sizeof(point));
+        for (int axis = 0; axis < 3; ++axis) {
+            const VxVector &v = axes[axis];
+            const float projection = (point.x * v.x + point.z * v.z) + point.y * v.y;
+            if (projection > high[axis]) high[axis] = projection;
+            else if (projection < low[axis]) low[axis] = projection;
+        }
+        if (i + 1 < Count) cursor += Stride;
+    }
+}
+
 XBOOL VxFillStructure(int Count, void *Dst, XDWORD Stride, XDWORD SizeSrc, const void *Src) {
     return GetVxMathDispatchTable()->fillStructure(Count, Dst, Stride, SizeSrc, Src);
 }
@@ -689,7 +745,8 @@ XBOOL VxComputeBestFitBBox(const XBYTE *Points, XDWORD Stride, int Count, VxMatr
     if (Count <= 0 || !Points) return FALSE;
 
     VxEigenMatrix eigenMat;
-    eigenMat.Covariance(reinterpret_cast<const float *>(Points), Stride, Count);
+    const VxMathDispatchTable *dispatch = GetVxMathDispatchTable();
+    dispatch->covariance(eigenMat, Points, Stride, Count);
     eigenMat.EigenStuff3();
 
     VxMatrix work;
@@ -712,18 +769,7 @@ XBOOL VxComputeBestFitBBox(const XBYTE *Points, XDWORD Stride, int Count, VxMatr
         const VxVector &v = work[axis];
         low[axis] = high[axis] = (first.y * v.y + first.z * v.z) + first.x * v.x;
     }
-    const XBYTE *cursor = Points;
-    for (int i = 0; i < Count; ++i) {
-        VxVector point;
-        memcpy(&point, cursor, sizeof(point));
-        for (int axis = 0; axis < 3; ++axis) {
-            const VxVector &v = work[axis];
-            const float projection = (point.x * v.x + point.z * v.z) + point.y * v.y;
-            if (projection > high[axis]) high[axis] = projection;
-            else if (projection < low[axis]) low[axis] = projection;
-        }
-        if (i + 1 < Count) cursor += Stride;
-    }
+    dispatch->projectPointsToAxesExtents(Points, Stride, Count, work, low, high);
     const VxVector midpoint = (low + high) * 0.5f;
     const VxVector half = (high - low) * 0.5f + VxVector(AdditionalBorder, AdditionalBorder, AdditionalBorder);
     work[3] = work[0] * midpoint.x + work[1] * midpoint.y + work[2] * midpoint.z;

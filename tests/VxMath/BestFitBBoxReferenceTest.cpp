@@ -8,6 +8,7 @@
 #include "VxMath.h"
 #include "VxEigenMatrix.h"
 #include "FloatStorageReference.h"
+#include "SIMDModeReference.h"
 #include <gtest/gtest.h>
 #endif
 #if defined(_WIN32)
@@ -101,7 +102,12 @@ static bool BFOriginalBasis(const float points[17][3], int count, int sample) {
         {0x5a2a717abd8745c2ULL, 0x65fd084764044b6fULL},
     };
     VxEigenMatrix basis;
-    basis.Covariance(points[0], 12, count);
+#if defined(VX_SIMD_SSE)
+    if (VxGetSIMDEffectiveBackend() != VX_SIMD_MODE_NONE)
+        basis.CovarianceSIMD(reinterpret_cast<const XBYTE *>(points), 12, count);
+    else
+#endif
+        basis.Covariance(points[0], 12, count);
     for (int step = 0; step < 2; ++step) {
         float entries[9];
         for (int row = 0; row < 3; ++row)
@@ -324,7 +330,12 @@ static BFResult BFFootprint(BFFn fn,bool legacy){
 class BestFitBBoxReference:public testing::TestWithParam<int>{
 protected:
     int previous=VX_SIMD_MODE_AUTO;
-    void SetUp()override{previous=VxGetSIMDOverride();ASSERT_TRUE(VxSetSIMDOverride(GetParam()));ASSERT_EQ(VxGetSIMDEffectiveBackend(),GetParam());}
+    void SetUp() override {
+        previous = VxGetSIMDOverride();
+        ASSERT_TRUE(VxSetSIMDOverride(GetParam()));
+        ASSERT_EQ(VxGetSIMDOverride(), GetParam());
+        ASSERT_EQ(VxGetSIMDEffectiveBackend(), ReferenceSIMDMode(GetParam()));
+    }
     void TearDown()override{EXPECT_TRUE(VxSetSIMDOverride(previous));}
     void Check(BFResult r,int count){EXPECT_EQ(r.calls,count);EXPECT_EQ(r.errors+r.faults,0);}
 };
