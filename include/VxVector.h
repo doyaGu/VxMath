@@ -203,8 +203,9 @@ struct VxVector {
     ///@}
 
     /**
-     * @brief Normalizes the vector, making its length equal to 1.
-     * @remarks Normalizes every finite nonzero vector, including tiny values.
+     * @brief Normalizes the vector in place.
+     * @remarks SSE uses the Virtools 2.1 reciprocal square root estimate for normal
+     * squared lengths. Extreme finite lengths use the wide calculation.
      * Zero vectors are left unchanged. Only XYZ is read and written.
      */
     inline void Normalize();

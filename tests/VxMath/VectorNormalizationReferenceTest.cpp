@@ -37,6 +37,16 @@ static void VNOracle(const float input[3],float out[3]) {
     const double magnitude=sqrt(square);for(int k=0;k<3;++k)out[k]=float((input[k]/scale)/magnitude);
 }
 static bool VNCorrect(const float input[3],const VxVector &v) {
+#if defined(VX_SIMD_SSE) && !defined(VX_VECTOR_NORMALIZE_PROBE)
+    // Independent scalar reference for the packed member and raw SIMD paths.
+    const float x = input[0], y = input[1], z = input[2];
+    const float sum = (z * z + x * x) + y * y;
+    if (sum >= FLT_MIN && sum <= FLT_MAX) {
+        const float inv = _mm_cvtss_f32(_mm_rsqrt_ss(_mm_set_ss(sum)));
+        const float expected[3] = {x * inv, y * inv, z * inv};
+        return memcmp(expected, &v, sizeof(expected)) == 0;
+    }
+#endif
     float out[3],actual[3];VNOracle(input,out);memcpy(actual,&v,12);bool zero=true;double square=0;
     for(int k=0;k<3;++k){zero=zero&&input[k]==0;square+=double(actual[k])*actual[k];}
     if (VNReferenceUsesStoredSquare) {

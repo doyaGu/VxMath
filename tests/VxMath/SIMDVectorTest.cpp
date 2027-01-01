@@ -503,24 +503,23 @@ TEST_F(SIMDVectorTest, MinMaximize_MatchesScalar) {
 // VxVector Normalize Tests
 //=============================================================================
 
-TEST_F(SIMDVectorTest, Normalize_UnitVectorUnchanged) {
+TEST_F(SIMDVectorTest, Normalize_UnitVectorUsesReciprocalEstimate) {
     VxVector v(1.0f, 0.0f, 0.0f);
-    VxVector original = v;
-
     VxSIMDNormalizeVector(&v);
-
-    EXPECT_SIMD_VEC3_NEAR(v, original, SIMD_SCALAR_TOL);
+    EXPECT_EQ(v.x, _mm_cvtss_f32(_mm_rsqrt_ss(_mm_set_ss(1.f))));
+    EXPECT_EQ(v.y, 0.f);
+    EXPECT_EQ(v.z, 0.f);
 }
 
-TEST_F(SIMDVectorTest, Normalize_ResultHasUnitLength) {
+TEST_F(SIMDVectorTest, Normalize_MatchesMemberComponentByComponent) {
     for (int i = 0; i < 100; ++i) {
         VxVector v = RandomVector();
-        if (v.SquareMagnitude() < EPSILON) continue;
-
+        VxVector member = v;
+        member.Normalize();
         VxSIMDNormalizeVector(&v);
-
-        float len = std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
-        EXPECT_NEAR(len, 1.0f, SIMD_SCALAR_TOL);
+        EXPECT_EQ(v.x, member.x);
+        EXPECT_EQ(v.y, member.y);
+        EXPECT_EQ(v.z, member.z);
     }
 }
 
@@ -528,13 +527,11 @@ TEST_F(SIMDVectorTest, Normalize_PreservesDirection) {
     for (int i = 0; i < 100; ++i) {
         VxVector v = RandomVector();
         if (v.SquareMagnitude() < EPSILON) continue;
-
         VxVector expected = v;
         Scalar::NormalizeVector(expected);
-
         VxSIMDNormalizeVector(&v);
-
-        EXPECT_SIMD_VEC3_NEAR(v, expected, SIMD_SCALAR_TOL);
+        EXPECT_GT(DotProduct(v, expected), 0.f);
+        EXPECT_NEAR(CrossProduct(v, expected).Magnitude(), 0.f, SIMD_SCALAR_TOL);
     }
 }
 
@@ -756,16 +753,19 @@ TEST_F(SIMDVectorTest, StressTest_ManyOperations) {
     // Stress test with many sequential operations
     VxVector v(1.0f, 0.0f, 0.0f);
 
+    float expected = 1.f;
     for (int i = 0; i < 1000; ++i) {
+        expected *= 1.001f;
+        expected *= _mm_cvtss_f32(_mm_rsqrt_ss(_mm_set_ss(expected * expected)));
         VxVector temp;
         VxSIMDScaleVector(&temp, &v, 1.001f);
         VxSIMDNormalizeVector(&temp);
         v = temp;
     }
 
-    // Should still be unit length
-    float len = v.Magnitude();
-    EXPECT_NEAR(len, 1.0f, SIMD_ACCUMULATED_TOL);
+    EXPECT_EQ(v.x, expected);
+    EXPECT_EQ(v.y, 0.f);
+    EXPECT_EQ(v.z, 0.f);
 }
 
 #endif // VX_SIMD_SSE

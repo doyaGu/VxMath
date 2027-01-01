@@ -77,8 +77,14 @@ TEST_F(VxVectorTest, Magnitude) {
 TEST_F(VxVectorTest, Normalize) {
     VxVector v = v1;
     v.Normalize();
-    // Ground-truth DLL uses x87 FPU with lower precision than modern SSE
+#if defined(VX_SIMD_SSE)
+    const float inverse = _mm_cvtss_f32(_mm_rsqrt_ss(_mm_set_ss(14.0f)));
+    EXPECT_EQ(v.x, inverse);
+    EXPECT_EQ(v.y, 2.0f * inverse);
+    EXPECT_EQ(v.z, 3.0f * inverse);
+#else
     EXPECT_NEAR(v.Magnitude(), 1.0f, ACCUMULATION_TOL);
+#endif
 
     VxVector normalized = Normalize(v1);
     EXPECT_NEAR(normalized.Magnitude(), 1.0f, ACCUMULATION_TOL);

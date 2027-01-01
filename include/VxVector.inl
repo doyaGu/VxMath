@@ -583,14 +583,15 @@ inline VxCompressedVector &VxCompressedVector::operator=(const VxCompressedVecto
 
 VX_SIMD_INLINE void VxSIMDNormalizeVector(VxVector *v) noexcept {
     const __m128 value = VxSIMDLoadFloat3(&v->x);
-    // Use packed float sqrt/div where the squared length stays normal. The wide
-    // path below handles the full finite range without an epsilon cutoff.
-    const __m128 dot = VxSIMDDotProduct3(value, value);
+    // Virtools 2.1 sums Z, X, Y and uses the reciprocal square root estimate directly.
+    const __m128 zxy = _mm_shuffle_ps(value, value, _MM_SHUFFLE(3, 1, 0, 2));
+    const __m128 dot = VxSIMDDotProduct3(zxy, zxy);
     const float squareFloat = _mm_cvtss_f32(dot);
-    if (squareFloat >= 0x1p-100f && squareFloat <= 0x1p100f) {
-        VxSIMDStoreFloat3(&v->x, _mm_div_ps(value, _mm_sqrt_ps(dot)));
+    if (squareFloat >= FLT_MIN && squareFloat <= FLT_MAX) {
+        VxSIMDStoreFloat3(&v->x, _mm_mul_ps(value, VxSIMDReciprocalSqrt(dot)));
         return;
     }
+    // Preserve zero and handle lengths outside the normal float range.
     const __m128d xy = _mm_cvtps_pd(value);
     const __m128d z = _mm_cvtss_sd(_mm_setzero_pd(), _mm_shuffle_ps(value, value, _MM_SHUFFLE(2, 2, 2, 2)));
     const __m128d products = _mm_mul_pd(xy, xy);
