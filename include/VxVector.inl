@@ -581,9 +581,10 @@ inline VxCompressedVector &VxCompressedVector::operator=(const VxCompressedVecto
 VX_SIMD_INLINE void VxSIMDNormalizeVector(VxVector *v) noexcept {
     const __m128 value = VxSIMDLoadFloat3(&v->x);
     // Keep the original component summation order on every SIMD provider.
-    const __m128 zxy = _mm_shuffle_ps(value, value, _MM_SHUFFLE(3, 1, 0, 2));
-    const __m128 dot = VxSIMDDotProduct3(zxy, zxy);
-    const float inverse = VxReciprocalSqrtEstimate(_mm_cvtss_f32(dot));
+    float products[4];
+    _mm_storeu_ps(products, _mm_mul_ps(value, value));
+    const float square = (products[2] + products[0]) + products[1];
+    const float inverse = VxReciprocalSqrtEstimate(square);
     VxSIMDStoreFloat3(&v->x, _mm_mul_ps(value, _mm_set1_ps(inverse)));
 }
 

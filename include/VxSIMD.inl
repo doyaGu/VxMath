@@ -48,7 +48,9 @@ VX_SIMD_INLINE __m128d VxSIMDCompareNotLessDouble(__m128d a, __m128d b) noexcept
  * @brief Loads 3 floats into a SIMD register (w = 0).
  */
 VX_SIMD_INLINE __m128 VxSIMDLoadFloat3(const float *ptr) noexcept {
-    return _mm_set_ps(0.0f, ptr[2], ptr[1], ptr[0]);
+    // Match the paired XY stores without reading a fourth component.
+    const __m128 xy = _mm_loadl_pi(_mm_setzero_ps(), reinterpret_cast<const __m64 *>(ptr));
+    return _mm_movelh_ps(xy, _mm_load_ss(ptr + 2));
 }
 
 /**
