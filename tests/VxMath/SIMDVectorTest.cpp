@@ -511,6 +511,15 @@ TEST_F(SIMDVectorTest, Normalize_UnitVectorUsesReciprocalEstimate) {
     EXPECT_EQ(v.z, 0.f);
 }
 
+TEST_F(SIMDVectorTest, Normalize_AddsZAndXBeforeY) {
+    // Z squared is half an ulp at 1. Adding it last rounds the sum up instead.
+    VxVector v(1.f, 0x1.fff8p-6f, 0x1p-12f);
+    const float square = (v.z * v.z + v.x * v.x) + v.y * v.y;
+    const float inverse = _mm_cvtss_f32(_mm_rsqrt_ss(_mm_set_ss(square)));
+    VxSIMDNormalizeVector(&v);
+    EXPECT_EQ(v.x, inverse);
+}
+
 TEST_F(SIMDVectorTest, Normalize_MatchesMemberComponentByComponent) {
     for (int i = 0; i < 100; ++i) {
         VxVector v = RandomVector();
