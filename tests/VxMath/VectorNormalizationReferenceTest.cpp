@@ -37,16 +37,19 @@ static void VNOracle(const float input[3],float out[3]) {
     const double magnitude=sqrt(square);for(int k=0;k<3;++k)out[k]=float((input[k]/scale)/magnitude);
 }
 static bool VNCorrect(const float input[3],const VxVector &v) {
-#if defined(VX_SIMD_SSE) && defined(VX_SIMD_X86) && !defined(VX_SIMD_X64) && !defined(VX_SIMD_USE_SIMDE) && !defined(VX_VECTOR_NORMALIZE_PROBE)
-    // Independent scalar reference for the packed member and raw SIMD paths.
+#ifndef VX_VECTOR_NORMALIZE_PROBE
+    // Check the original order independently of the SIMD dot product.
     const float x = input[0], y = input[1], z = input[2];
     const float sum = (z * z + x * x) + y * y;
-    if (sum >= FLT_MIN && sum <= FLT_MAX) {
-        const float inv = _mm_cvtss_f32(_mm_rsqrt_ss(_mm_set_ss(sum)));
-        const float expected[3] = {x * inv, y * inv, z * inv};
-        return memcmp(expected, &v, sizeof(expected)) == 0;
+    const float inv = VxReciprocalSqrtEstimate(sum);
+    const float expected[3] = {x * inv, y * inv, z * inv};
+    for (int i = 0; i < 3; ++i) {
+        if (isnan(expected[i])) {
+            if (!isnan(v[i])) return false;
+        } else if (VNBits(v[i]) != VNBits(expected[i])) return false;
     }
-#endif
+    return true;
+#else
     float out[3],actual[3];VNOracle(input,out);memcpy(actual,&v,12);bool zero=true;double square=0;
     for(int k=0;k<3;++k){zero=zero&&input[k]==0;square+=double(actual[k])*actual[k];}
     if (VNReferenceUsesStoredSquare) {
@@ -72,6 +75,7 @@ static bool VNCorrect(const float input[3],const VxVector &v) {
         if((a>b?a-b:b-a)>2)return false;
     }
     return true;
+#endif
 }
 static void VNObserve(VNResult &r,VNFn fn,const float input[3]) {
     VxVector v;memcpy(&v,input,12);bool fault=false;VNCall(fn,v,fault);++r.calls;r.faults+=fault;r.errors+=fault||!VNCorrect(input,v);
@@ -96,9 +100,31 @@ static VNResult VNThresholds(VNFn fn) {
 static VNResult VNZero(VNFn fn) {
     VNResult r;for(int mask=0;mask<8;++mask){float p[3];for(int k=0;k<3;++k)p[k]=VNFloat((mask&(1<<k))?0x80000000u:0);VNObserve(r,fn,p);}return r;
 }
-static VNResult VNNonfinite(VNFn fn) {
-    VNResult r;const float values[]={VNFloat(0x7fc12345u),HUGE_VALF,-HUGE_VALF};
-    for(int field=0;field<3;++field)for(float value:values)for(int mixed=0;mixed<2;++mixed){float p[]={-2,3,-0.0f};p[field]=value;if(mixed)p[(field+1)%3]=HUGE_VALF;VxVector v;memcpy(&v,p,12);bool fault=false;VNCall(fn,v,fault);++r.calls;r.faults+=fault;float out[3];memcpy(out,&v,12);bool valid=!fault;if(value!=value)valid=valid&&memcmp(out,p,12)==0;else for(int k=0;k<3;++k){if(fabs(p[k])==HUGE_VALF)valid=valid&&out[k]!=out[k];else valid=valid&&VNBits(out[k])==(VNBits(p[k])&0x80000000u);}r.errors+=!valid;}return r;
+static VNResult VNNonfinite(VNFn fn, bool preserveUnordered = false) {
+    VNResult result;
+    const float values[] = {VNFloat(0x7fc12345u), HUGE_VALF, -HUGE_VALF};
+    for (int field = 0; field < 3; ++field) for (float value : values) for (int mixed = 0; mixed < 2; ++mixed) {
+        float input[] = {-2, 3, -0.0f};
+        input[field] = value;
+        if (mixed) input[(field + 1) % 3] = HUGE_VALF;
+        VxVector v;
+        memcpy(&v, input, sizeof(input));
+        bool fault = false;
+        VNCall(fn, v, fault);
+        ++result.calls;
+        result.faults += fault;
+        bool valid = !fault;
+        if (isnan(value) && preserveUnordered) {
+            valid &= memcmp(&v, input, sizeof(input)) == 0;
+        } else {
+            for (int k = 0; k < 3; ++k) {
+                if (isnan(value) || isinf(input[k])) valid &= isnan(v[k]);
+                else valid &= VNBits(v[k]) == (VNBits(input[k]) & 0x80000000u);
+            }
+        }
+        result.errors += !valid;
+    }
+    return result;
 }
 static VNResult VNDerived(VNFn fn) {
     VNResult r;const unsigned w[]={0,0x80000000u,0x7fcabcdeu,0x7f800000u};
@@ -116,6 +142,19 @@ static VNResult VNFootprint(VNFn fn) {
     return r;
 }
 #ifndef VX_VECTOR_NORMALIZE_PROBE
+TEST(VectorNormalization, ReciprocalSqrtRespectsEstimateErrorBound) {
+    for (unsigned exponent : {1u, 2u, 126u, 127u, 128u, 253u, 254u}) {
+        for (unsigned index = 0; index < 1024; ++index) {
+            const unsigned bits = (exponent << 23) | (index << 13);
+            for (unsigned offset : {0u, 8191u}) {
+                const float input = VNFloat(bits + offset);
+                const double result = VxReciprocalSqrtEstimate(input);
+                EXPECT_NEAR(1.0, result * sqrt(double(input)), 0x1.8p-12);
+            }
+        }
+    }
+}
+
 static void VNMember(VxVector *v){v->Normalize();}
 #if defined(VX_SIMD_SSE)
 static void VNRaw(VxVector *v){VxSIMDNormalizeVector(v);}
@@ -134,8 +173,8 @@ TEST_P(VectorNormalizationReference,NormalizeAnalyticDirections){Check(VNAnalyti
 TEST_P(VectorNormalizationReference,NormalizeEveryFiniteBinaryExponent){Check(VNPowers(Function()),2216);}
 TEST_P(VectorNormalizationReference,NormalizeMixedMagnitudeFiniteInputs){Check(VNRandoms(Function()),2048);}
 TEST_P(VectorNormalizationReference,DoNotSuppressNonzeroVectorsAtFormerEpsilon){Check(VNThresholds(Function()),24);}
-TEST_P(VectorNormalizationReference,PreserveSignedZerosForZeroVector){Check(VNZero(Function()),8);}
-TEST_P(VectorNormalizationReference,PreserveUnorderedInputAndUseIEEEDivisionForInfinity){Check(VNNonfinite(Function()),18);}
+TEST_P(VectorNormalizationReference,ZeroTimesInfiniteEstimateProducesNaN){Check(VNZero(Function()),8);}
+TEST_P(VectorNormalizationReference,PropagateUnorderedLengthsAndScaleInfinitiesByZero){Check(VNNonfinite(Function()),18);}
 TEST_P(VectorNormalizationReference,NormalizeBaseViewWithoutReadingOrChangingW){Check(VNDerived(Function()),32);}
 TEST_P(VectorNormalizationReference,OnlyWriteXYZInFourByteAlignedStorage){Check(VNSurroundings(Function()),32);}
 #if defined(_WIN32)

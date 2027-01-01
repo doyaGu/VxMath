@@ -792,34 +792,6 @@ void Vx3DMatrixFromEulerAngles(VxMatrix &Mat, float eax, float eay, float eaz)
     m[15] = 1.0f;
 }
 
-// RSQRTSS on a sum of squares. Subnormal inputs are treated as zero.
-static float VxInverseLengthEstimate(float square) {
-    uint32_t bits;
-    memcpy(&bits, &square, sizeof(bits));
-    const unsigned exponent = (bits >> 23) & 255;
-    if (exponent == 0)
-        bits = 0x7f800000u;
-    else if (exponent == 255)
-        bits = (bits & 0x7fffffu) ? bits | 0x00400000u : 0;
-    else {
-        // Reduce to [1,4). Use the midpoint of the top ten fraction bits,
-        // in units of 1/2048, and round 8192 / sqrt(midpoint) to an integer.
-        const unsigned fraction = (bits >> 13) & 1023;
-        const unsigned midpoint = (2049 + 2 * fraction) << ((exponent + 1) & 1);
-        unsigned significand = (unsigned)sqrt((8192.0 * 8192.0 * 2048.0) / midpoint);
-        // Decide which side of the half step we are on with an exact integer
-        // comparison, even when the host evaluates sqrt at 24-bit precision.
-        const unsigned halfStep = 2 * significand + 1;
-        if ((uint64_t)halfStep * halfStep * midpoint < ((uint64_t)1 << 39))
-            ++significand;
-        const unsigned resultExponent = (3 * 127 - 1 - exponent) / 2;
-        bits = (resultExponent << 23) | ((significand - 4096) << 11);
-    }
-    float estimate;
-    memcpy(&estimate, &bits, sizeof(estimate));
-    return estimate;
-}
-
 // Bound the range of the squared length and the normalized components.
 static inline bool VxRotationAxisInRange(const VxVector &axis) {
     const uint32_t x = VxFloatMagnitudeBits(axis.x);
@@ -877,13 +849,13 @@ static bool VxRotationMatrix(VxMatrix &matrix, const VxVector &axis, float s, fl
 static VxVector VxRotationAxis(const VxVector &axis, bool useHardware) {
     if (useHardware) {
         const float square = (axis.z * axis.z + axis.x * axis.x) + axis.y * axis.y;
-        const float inverse = VxInverseLengthEstimate(square);
+        const float inverse = VxReciprocalSqrtEstimate(square);
         return VxVector(axis.x * inverse, axis.y * inverse, axis.z * inverse);
     }
     const float x2 = x87_multiply_float(axis.x, axis.x);
     const float y2 = x87_multiply_float(axis.y, axis.y);
     const float z2 = x87_multiply_float(axis.z, axis.z);
-    const float inverse = VxInverseLengthEstimate(x87_add_float(x87_add_float(z2, x2), y2));
+    const float inverse = VxReciprocalSqrtEstimate(x87_add_float(x87_add_float(z2, x2), y2));
     return VxVector(x87_multiply_float(axis.x, inverse), x87_multiply_float(axis.y, inverse),
                     x87_multiply_float(axis.z, inverse));
 }

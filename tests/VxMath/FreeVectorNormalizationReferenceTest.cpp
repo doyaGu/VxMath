@@ -108,7 +108,7 @@ TEST_P(FreeVectorNormalizationReference,EveryFiniteBinaryExponent) { Check(VNPow
 TEST_P(FreeVectorNormalizationReference,MixedMagnitudeFiniteInputs) { Check(VNRandoms(Function()),2048); }
 TEST_P(FreeVectorNormalizationReference,FormerEpsilonIsNotACutoff) { Check(VNThresholds(Function()),24); }
 TEST_P(FreeVectorNormalizationReference,FreeZeroIsNaNAndCheckedRegisterZeroIsPreserved) { Check(GetParam()==2?VNZero(Function()):FNZero(Function()),8); }
-TEST_P(FreeVectorNormalizationReference,NonfinitePolicy) { Check(GetParam()==2?VNNonfinite(Function()):FNNonfinite(Function()),18); }
+TEST_P(FreeVectorNormalizationReference,NonfinitePolicy) { Check(GetParam()==2?VNNonfinite(Function(), true):FNNonfinite(Function()),18); }
 TEST_P(FreeVectorNormalizationReference,DerivedSourceDoesNotReadOrChangeW) { Check(VNDerived(Function()),32); }
 TEST_P(FreeVectorNormalizationReference,FourByteAlignedSurroundings) { Check(VNSurroundings(Function()),32); }
 #if defined(_WIN32)

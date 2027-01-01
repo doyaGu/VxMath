@@ -506,11 +506,7 @@ TEST_F(SIMDVectorTest, MinMaximize_MatchesScalar) {
 TEST_F(SIMDVectorTest, Normalize_UnitVector) {
     VxVector v(1.0f, 0.0f, 0.0f);
     VxSIMDNormalizeVector(&v);
-#if defined(VX_SIMD_X86) && !defined(VX_SIMD_X64) && !defined(VX_SIMD_USE_SIMDE)
-    EXPECT_EQ(v.x, _mm_cvtss_f32(_mm_rsqrt_ss(_mm_set_ss(1.f))));
-#else
-    EXPECT_EQ(v.x, 1.f);
-#endif
+    EXPECT_EQ(v.x, VxReciprocalSqrtEstimate(1.f));
     EXPECT_EQ(v.y, 0.f);
     EXPECT_EQ(v.z, 0.f);
 }
@@ -519,11 +515,7 @@ TEST_F(SIMDVectorTest, Normalize_AddsZAndXBeforeY) {
     // Z squared is half an ulp at 1. Adding it last rounds the sum up instead.
     VxVector v(1.f, 0x1.fff8p-6f, 0x1p-12f);
     const float square = (v.z * v.z + v.x * v.x) + v.y * v.y;
-#if defined(VX_SIMD_X86) && !defined(VX_SIMD_X64) && !defined(VX_SIMD_USE_SIMDE)
-    const float inverse = _mm_cvtss_f32(_mm_rsqrt_ss(_mm_set_ss(square)));
-#else
-    const float inverse = 1.f / sqrtf(square);
-#endif
+    const float inverse = VxReciprocalSqrtEstimate(square);
     VxSIMDNormalizeVector(&v);
     EXPECT_EQ(v.x, inverse);
 }
@@ -552,26 +544,24 @@ TEST_F(SIMDVectorTest, Normalize_PreservesDirection) {
     }
 }
 
-TEST_F(SIMDVectorTest, Normalize_ZeroVectorSafe) {
+TEST_F(SIMDVectorTest, Normalize_ZeroVectorUsesInfiniteEstimate) {
     VxVector zero(0.0f, 0.0f, 0.0f);
 
     VxSIMDNormalizeVector(&zero);
 
-    // Should not crash or produce NaN
-    EXPECT_FALSE(std::isnan(zero.x));
-    EXPECT_FALSE(std::isnan(zero.y));
-    EXPECT_FALSE(std::isnan(zero.z));
+    EXPECT_TRUE(std::isnan(zero.x));
+    EXPECT_TRUE(std::isnan(zero.y));
+    EXPECT_TRUE(std::isnan(zero.z));
 }
 
-TEST_F(SIMDVectorTest, Normalize_VerySmallVectorSafe) {
+TEST_F(SIMDVectorTest, Normalize_UnderflowUsesInfiniteEstimate) {
     VxVector tiny(1e-38f, 1e-38f, 1e-38f);
 
     VxSIMDNormalizeVector(&tiny);
 
-    // Should not crash or produce NaN
-    EXPECT_FALSE(std::isnan(tiny.x));
-    EXPECT_FALSE(std::isnan(tiny.y));
-    EXPECT_FALSE(std::isnan(tiny.z));
+    EXPECT_TRUE(std::isinf(tiny.x));
+    EXPECT_TRUE(std::isinf(tiny.y));
+    EXPECT_TRUE(std::isinf(tiny.z));
 }
 
 //=============================================================================
@@ -773,11 +763,7 @@ TEST_F(SIMDVectorTest, StressTest_ManyOperations) {
     float expected = 1.f;
     for (int i = 0; i < 1000; ++i) {
         expected *= 1.001f;
-#if defined(VX_SIMD_X86) && !defined(VX_SIMD_X64) && !defined(VX_SIMD_USE_SIMDE)
-        expected *= _mm_cvtss_f32(_mm_rsqrt_ss(_mm_set_ss(expected * expected)));
-#else
-        expected /= sqrtf(expected * expected);
-#endif
+        expected *= VxReciprocalSqrtEstimate(expected * expected);
         VxVector temp;
         VxSIMDScaleVector(&temp, &v, 1.001f);
         VxSIMDNormalizeVector(&temp);

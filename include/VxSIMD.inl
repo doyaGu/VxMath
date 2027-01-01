@@ -144,7 +144,14 @@ VX_SIMD_INLINE __m128 VxSIMDCrossProduct3(__m128 a, __m128 b) noexcept {
  * @brief Fast reciprocal square root (approx).
  */
 VX_SIMD_INLINE __m128 VxSIMDReciprocalSqrt(__m128 v) noexcept {
+#if !defined(VX_SIMD_USE_SIMDE)
     return _mm_rsqrt_ps(v);
+#else
+    float lanes[4];
+    _mm_storeu_ps(lanes, v);
+    return _mm_setr_ps(VxReciprocalSqrtEstimate(lanes[0]), VxReciprocalSqrtEstimate(lanes[1]),
+                       VxReciprocalSqrtEstimate(lanes[2]), VxReciprocalSqrtEstimate(lanes[3]));
+#endif
 }
 
 /**

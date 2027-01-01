@@ -287,6 +287,58 @@
 #define VX_SIMD_INLINE inline
 #endif
 
+#if defined(VX_SIMD_SSE) && !defined(VX_SIMD_USE_SIMDE)
+VX_SIMD_INLINE float VxReciprocalSqrtEstimate(float value) noexcept {
+    return _mm_cvtss_f32(_mm_rsqrt_ss(_mm_set_ss(value)));
+}
+#else
+namespace VxSIMDDetail {
+    // RSQRT uses ten mantissa bits and the exponent parity. For midpoint
+    // x = (2049 + 2*i) / 2048, round 8192 / sqrt(x) to the nearest integer.
+    // Compare squared half steps in integers so every compiler emits the
+    // same 4 KiB table, independent of its floating-point environment.
+    struct ReciprocalSqrtTable {
+        uint16_t mantissa[2048] = {};
+
+#if defined(__cpp_constexpr) && __cpp_constexpr >= 201304L
+        constexpr
+#endif
+        ReciprocalSqrtTable() {
+            uint64_t estimate = 8192;
+            for (unsigned i = 0; i < 2048; ++i) {
+                const unsigned numerator = (2049 + 2 * (i & 1023)) << (i >> 10);
+                while ((2 * estimate - 1) * (2 * estimate - 1) * numerator > (uint64_t(1) << 39))
+                    --estimate;
+                mantissa[i ^ 1024] = static_cast<uint16_t>(estimate - 4096);
+            }
+        }
+    };
+}
+
+VX_SIMD_INLINE float VxReciprocalSqrtEstimate(float value) noexcept {
+    uint32_t bits;
+    memcpy(&bits, &value, sizeof(bits));
+    uint32_t estimate;
+    if (bits - 0x00800000u < 0x7f000000u) {
+        static const VxSIMDDetail::ReciprocalSqrtTable table;
+        const uint32_t exponent = (380u - (bits >> 23)) >> 1;
+        const uint32_t index = (bits >> 13) & 2047u;
+        estimate = (exponent << 23) | (table.mantissa[index] << 11);
+    } else {
+        const uint32_t magnitude = bits & 0x7fffffffu;
+        if (magnitude < 0x00800000u)
+            estimate = (bits & 0x80000000u) | 0x7f800000u;
+        else if (magnitude > 0x7f800000u)
+            estimate = bits | 0x00400000u;
+        else
+            estimate = (bits & 0x80000000u) ? 0xffc00000u : 0;
+    }
+    float result;
+    memcpy(&result, &estimate, sizeof(result));
+    return result;
+}
+#endif
+
 // ============================================================================
 // SIMD Type Definitions
 // ============================================================================

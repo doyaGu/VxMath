@@ -286,6 +286,10 @@ endfunction()
 # VXMATH_SIMD_PROVIDER to compile definitions and native ISA flags.
 # ===========================================================================
 function(vx_apply_simd_flags TARGET_NAME)
+    # Preserve the float rounding points in inline vector operations too.
+    if (NOT MSVC)
+        target_compile_options(${TARGET_NAME} PUBLIC -ffp-contract=off)
+    endif ()
     if (NOT VXMATH_ENABLE_SIMD OR VXMATH_EFFECTIVE_SIMD_LEVEL STREQUAL "NONE")
         target_compile_definitions(${TARGET_NAME} PUBLIC VX_SIMD_NONE=1)
         return()
@@ -296,9 +300,6 @@ function(vx_apply_simd_flags TARGET_NAME)
     if (VXMATH_EFFECTIVE_SIMD_PROVIDER STREQUAL "SIMDE")
         target_compile_definitions(${TARGET_NAME} PUBLIC VX_SIMD_USE_SIMDE=1)
         set(_simd_defs_visibility PUBLIC)
-        if (NOT MSVC)
-            target_compile_options(${TARGET_NAME} PUBLIC -ffp-contract=off)
-        endif ()
     endif ()
 
     # Map level -> MSVC /arch flag, GCC/Clang -m flag, and the cumulative set of

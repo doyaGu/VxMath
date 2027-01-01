@@ -61,14 +61,11 @@ inline void VxVector::Normalize() {
 #if defined(VX_SIMD_SSE)
     VxSIMDNormalizeVector(this);
 #else
-    const double vx = x, vy = y, vz = z;
-    const double square = (vx * vx + vy * vy) + vz * vz;
-    if (square > 0) {
-        const double length = sqrt(square);
-        x = static_cast<float>(vx / length);
-        y = static_cast<float>(vy / length);
-        z = static_cast<float>(vz / length);
-    }
+    const float square = (z * z + x * x) + y * y;
+    const float inverse = VxReciprocalSqrtEstimate(square);
+    x *= inverse;
+    y *= inverse;
+    z *= inverse;
 #endif
 }
 inline void VxVector::Set(float _x, float _y, float _z) { x = _x; y = _y; z = _z; }
@@ -586,31 +583,8 @@ VX_SIMD_INLINE void VxSIMDNormalizeVector(VxVector *v) noexcept {
     // Keep the original component summation order on every SIMD provider.
     const __m128 zxy = _mm_shuffle_ps(value, value, _MM_SHUFFLE(3, 1, 0, 2));
     const __m128 dot = VxSIMDDotProduct3(zxy, zxy);
-    const float squareFloat = _mm_cvtss_f32(dot);
-#if defined(VX_SIMD_X86) && !defined(VX_SIMD_X64) && !defined(VX_SIMD_USE_SIMDE)
-    // Preserve the reciprocal estimate used by the original 32-bit engine.
-    if (squareFloat >= FLT_MIN && squareFloat <= FLT_MAX) {
-        VxSIMDStoreFloat3(&v->x, _mm_mul_ps(value, VxSIMDReciprocalSqrt(dot)));
-        return;
-    }
-#else
-    if (squareFloat >= 0x1p-100f && squareFloat <= 0x1p100f) {
-        VxSIMDStoreFloat3(&v->x, _mm_div_ps(value, _mm_sqrt_ps(dot)));
-        return;
-    }
-#endif
-    // Preserve zero and handle lengths outside the normal float range.
-    const __m128d xy = _mm_cvtps_pd(value);
-    const __m128d z = _mm_cvtss_sd(_mm_setzero_pd(), _mm_shuffle_ps(value, value, _MM_SHUFFLE(2, 2, 2, 2)));
-    const __m128d products = _mm_mul_pd(xy, xy);
-    const __m128d square = _mm_add_sd(_mm_add_sd(products, _mm_unpackhi_pd(products, products)), _mm_mul_sd(z, z));
-    if (_mm_cvtsd_f64(square) > 0) {
-        const __m128d length = _mm_sqrt_sd(square, square);
-        const __m128d inverse = _mm_div_sd(_mm_set_sd(1), length);
-        const __m128 resultXY = _mm_cvtpd_ps(_mm_mul_pd(xy, _mm_unpacklo_pd(inverse, inverse)));
-        const __m128 resultZ = VxSIMDConvertScalarDoubleToFloat(_mm_setzero_ps(), _mm_mul_sd(z, inverse));
-        VxSIMDStoreFloat3(&v->x, _mm_movelh_ps(resultXY, resultZ));
-    }
+    const float inverse = VxReciprocalSqrtEstimate(_mm_cvtss_f32(dot));
+    VxSIMDStoreFloat3(&v->x, _mm_mul_ps(value, _mm_set1_ps(inverse)));
 }
 
 VX_SIMD_INLINE void VxSIMDAddVector(VxVector *result, const VxVector *a, const VxVector *b) noexcept {

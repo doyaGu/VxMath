@@ -204,9 +204,8 @@ struct VxVector {
 
     /**
      * @brief Normalizes the vector in place.
-     * @remarks Native 32-bit SSE uses the original reciprocal square root
-     * estimate. Extreme finite lengths use the wide calculation.
-     * Zero vectors are left unchanged. Only XYZ is read and written.
+     * @remarks Uses the original reciprocal square root estimate. A zero
+     * squared length gives an infinite multiplier. Only XYZ is read and written.
      */
     inline void Normalize();
 

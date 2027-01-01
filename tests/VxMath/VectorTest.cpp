@@ -77,14 +77,10 @@ TEST_F(VxVectorTest, Magnitude) {
 TEST_F(VxVectorTest, Normalize) {
     VxVector v = v1;
     v.Normalize();
-#if defined(VX_SIMD_SSE) && defined(VX_SIMD_X86) && !defined(VX_SIMD_X64) && !defined(VX_SIMD_USE_SIMDE)
-    const float inverse = _mm_cvtss_f32(_mm_rsqrt_ss(_mm_set_ss(14.0f)));
+    const float inverse = VxReciprocalSqrtEstimate(14.0f);
     EXPECT_EQ(v.x, inverse);
     EXPECT_EQ(v.y, 2.0f * inverse);
     EXPECT_EQ(v.z, 3.0f * inverse);
-#else
-    EXPECT_NEAR(v.Magnitude(), 1.0f, ACCUMULATION_TOL);
-#endif
 
     VxVector normalized = Normalize(v1);
     EXPECT_NEAR(normalized.Magnitude(), 1.0f, ACCUMULATION_TOL);
@@ -657,9 +653,9 @@ TEST_F(VxVectorEnhancedTest, EdgeCasesAndRobustness) {
     // Test normalization of zero vector (should not crash)
     VxVector zero_copy = zero;
     zero_copy.Normalize();
-    // After normalizing zero, result should still be very small (near zero or NaN is acceptable)
-    // SIMD implementations may handle this differently
-    EXPECT_TRUE(VectorNearBool(zero_copy, zero, STANDARD_TOL) || std::isnan(zero_copy.x));
+    EXPECT_TRUE(std::isnan(zero_copy.x));
+    EXPECT_TRUE(std::isnan(zero_copy.y));
+    EXPECT_TRUE(std::isnan(zero_copy.z));
 }
 
 TEST_F(VxVectorEnhancedTest, PerformanceConsistency) {
