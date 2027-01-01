@@ -180,6 +180,20 @@ static QuaternionFunctionChecks QuaternionSnuggleWrites() {
 }
 
 #ifndef VX_QUATERNION_FUNCTIONS_PROBE
+TEST(QuaternionFunctionsReferenceTest, SlerpSinglePrecisionPhasesAndExtrapolation) {
+    const VxQuaternion a(0,0,.6f,.8f), b(0,0,.8f,.6f);
+    const float phases[] = {.56f,1.0f,2.0f};
+    const unsigned expected[][2] = {{0x3f381346,0x3f31e932}, {0x3f4ccccd,0x3f19999a}, {0x3f6f9db4,0x3eb4395a}};
+    for (int i=0; i<3; ++i) {
+        const VxQuaternion q = Slerp(phases[i],a,b,VXFLOAT_PRECISION_24);
+        unsigned z,w;
+        memcpy(&z,&q.z,sizeof(z));
+        memcpy(&w,&q.w,sizeof(w));
+        EXPECT_EQ(expected[i][0],z);
+        EXPECT_EQ(expected[i][1],w);
+    }
+}
+
 TEST(QuaternionFunctionsReferenceTest, SlerpShortestArcHemisphereAndOrdinaryExtrapolation) { EXPECT_EQ(0,QuaternionSlerpArcs().errors); }
 TEST(QuaternionFunctionsReferenceTest, SlerpCloseBranchIsLinearWithoutRenormalization) { EXPECT_EQ(0,QuaternionSlerpLinearBranch().errors); }
 TEST(QuaternionFunctionsReferenceTest, SquadFollowsAnIndependentCoaxialCubic) { EXPECT_EQ(0,QuaternionSquadCurve().errors); }

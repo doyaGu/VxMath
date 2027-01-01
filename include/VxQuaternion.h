@@ -2,6 +2,7 @@
 #define VXQUATERNION_H
 
 #include "VxVector.h"
+#include "VxFloat80.h"
 
 /**
  * @enum QuatPart
@@ -68,6 +69,9 @@ inline VxQuaternion Vx3DQuaternionDivide(const VxQuaternion &P, const VxQuaterni
  * @return The interpolated quaternion.
  */
 inline VxQuaternion Slerp(float Theta, const VxQuaternion &Quat1, const VxQuaternion &Quat2);
+
+/// Select the arithmetic precision explicitly for callers that reproduce single-precision interpolation.
+inline VxQuaternion Slerp(float t, const VxQuaternion &a, const VxQuaternion &b, VxFloatPrecision precision);
 
 /**
  * @brief Performs spherical quadrangle interpolation.

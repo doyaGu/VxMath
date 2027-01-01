@@ -192,11 +192,12 @@ inline void VxRotationSinCos(float angle, SineType &sine, float &cosine) {
     cosine = static_cast<float>(wideCosine);
 }
 
-inline double VxQuaternionInterpolationDot(const VxQuaternion &a, const VxQuaternion &b) {
-    const double z = static_cast<double>(a.z)*b.z;
-    const double y = static_cast<double>(a.y)*b.y;
-    const double x = static_cast<double>(a.x)*b.x;
-    const double w = static_cast<double>(a.w)*b.w;
+template <typename Real = double>
+inline Real VxQuaternionInterpolationDot(const VxQuaternion &a, const VxQuaternion &b) {
+    const Real z = static_cast<Real>(a.z)*b.z;
+    const Real y = static_cast<Real>(a.y)*b.y;
+    const Real x = static_cast<Real>(a.x)*b.x;
+    const Real w = static_cast<Real>(a.w)*b.w;
     return ((z+y)+x)+w;
 }
 
@@ -231,6 +232,26 @@ inline VxQuaternion VxQuaternionInterpolate(double t, const VxQuaternion &a, con
     result.w = static_cast<float>(a.w * weightA + b.w * weightB);
 #endif
     return result;
+}
+
+inline VxQuaternion Slerp(float t, const VxQuaternion &a, const VxQuaternion &b, VxFloatPrecision precision) {
+    if (precision != VXFLOAT_PRECISION_24)
+        return VxQuaternionInterpolate(t, a, b);
+    const float dot = VxQuaternionInterpolationDot<float>(a, b);
+    const float sign = dot < 0.0f ? -1.0f : 1.0f;
+    const float cosine = fabsf(dot);
+    float weightA = 1.0f - t;
+    float weightB = sign * t;
+    if (1.0f - cosine > 0.01) {
+        // The reciprocal uses the full angle, while the two phases use its float value.
+        const double theta = atan2(double(sqrtf((1.0f - cosine) * (1.0f + cosine))), double(cosine));
+        const float angle = float(theta);
+        const float inverseSine = float(1.0 / sin(theta));
+        weightA = float(sin(double(weightA * angle)) * inverseSine);
+        weightB = float(sin(double(weightB * angle)) * inverseSine);
+    }
+    return VxQuaternion(a.x * weightA + b.x * weightB, a.y * weightA + b.y * weightB,
+                        a.z * weightA + b.z * weightB, a.w * weightA + b.w * weightB);
 }
 
 inline double VxQuaternionSquaredLength(float x, float y, float z, float w = 0.0f) {
