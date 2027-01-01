@@ -327,7 +327,7 @@ TEST(SIMDUtility, Normalize3_VariousVectors) {
 
         // Check direction is preserved
         VxVector expected = v;
-        expected.Normalize();
+        Scalar::NormalizeVector(expected);
         EXPECT_TRUE(VectorNear(result, expected, 1e-5f)) << "Normalize3 direction mismatch";
     }
 }
