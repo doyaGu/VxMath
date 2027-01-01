@@ -331,14 +331,15 @@ if (NOT WIN32)
     target_compile_definitions(FontTest PRIVATE TEST_REGULAR_FONT_FILE="${_font_directory}/NotoSans-Regular.ttf")
     vx_add_test(FontSearchTest SOURCES FontSearchTest.cpp)
     vx_add_font_search(FontSearchTest)
-    foreach (_test FontTest FontSearchTest)
-        add_custom_command(TARGET ${_test} POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${_test}>/Fonts"
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_font_files} "$<TARGET_FILE_DIR:${_test}>/Fonts"
-                COMMAND_EXPAND_LISTS VERBATIM)
-        # The font catalog must resolve relative to the executable, not CWD.
-        set_tests_properties(${_test} PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
-    endforeach ()
+    # Both tests use bin/Fonts. Stage it once even when they build in parallel.
+    add_custom_target(vxmath_test_fonts
+            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:FontTest>/Fonts"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_font_files} "$<TARGET_FILE_DIR:FontTest>/Fonts"
+            COMMAND_EXPAND_LISTS VERBATIM)
+    add_dependencies(FontTest vxmath_test_fonts)
+    add_dependencies(FontSearchTest vxmath_test_fonts)
+    # The font catalog must resolve relative to the executable, not CWD.
+    set_tests_properties(FontTest FontSearchTest PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
     add_executable(FontCollectionTest FontCollectionTest.cpp)
     target_link_libraries(FontCollectionTest PRIVATE ${TEST_TARGET})
     target_compile_definitions(FontCollectionTest PRIVATE TEST_FONT_DIR="${_font_directory}")
