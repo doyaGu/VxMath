@@ -823,7 +823,7 @@ TEST(SIMDDispatchTest, TransformBox2DFlatBoxProjectsToScreenBounds) {
     VXCLIP_FLAGS orFlags = static_cast<VXCLIP_FLAGS>(0);
     VXCLIP_FLAGS andFlags = static_cast<VXCLIP_FLAGS>(0);
 
-    const XBOOL visible = VxSIMDTransformBox2D(&worldProjection, &box, &extents, &screen, &orFlags, &andFlags);
+    const XBOOL visible = VxTransformBox2D(worldProjection, box, &screen, &extents, orFlags, andFlags);
 
     EXPECT_TRUE(visible);
     EXPECT_EQ(orFlags, static_cast<VXCLIP_FLAGS>(0));

@@ -7,7 +7,9 @@
 // A requested mode may fall back. Native modes require CPU support, whereas
 // portable modes require the corresponding API to have been compiled in.
 static bool ReferenceSIMDModeAvailable(int mode) {
-#if defined(VX_SIMD_USE_SIMDE)
+#if !defined(VX_SIMD_SSE2)
+    return mode == VX_SIMD_MODE_NONE;
+#elif defined(VX_SIMD_USE_SIMDE)
     switch (mode) {
         case VX_SIMD_MODE_NONE: return true;
 #if defined(VX_SIMD_SSE2)
