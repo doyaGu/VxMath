@@ -77,7 +77,7 @@ TEST_F(VxVectorTest, Magnitude) {
 TEST_F(VxVectorTest, Normalize) {
     VxVector v = v1;
     v.Normalize();
-#if defined(VX_SIMD_SSE)
+#if defined(VX_SIMD_SSE) && defined(VX_SIMD_X86) && !defined(VX_SIMD_X64) && !defined(VX_SIMD_USE_SIMDE)
     const float inverse = _mm_cvtss_f32(_mm_rsqrt_ss(_mm_set_ss(14.0f)));
     EXPECT_EQ(v.x, inverse);
     EXPECT_EQ(v.y, 2.0f * inverse);

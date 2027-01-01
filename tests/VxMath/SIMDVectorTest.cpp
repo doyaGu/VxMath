@@ -503,10 +503,14 @@ TEST_F(SIMDVectorTest, MinMaximize_MatchesScalar) {
 // VxVector Normalize Tests
 //=============================================================================
 
-TEST_F(SIMDVectorTest, Normalize_UnitVectorUsesReciprocalEstimate) {
+TEST_F(SIMDVectorTest, Normalize_UnitVector) {
     VxVector v(1.0f, 0.0f, 0.0f);
     VxSIMDNormalizeVector(&v);
+#if defined(VX_SIMD_X86) && !defined(VX_SIMD_X64) && !defined(VX_SIMD_USE_SIMDE)
     EXPECT_EQ(v.x, _mm_cvtss_f32(_mm_rsqrt_ss(_mm_set_ss(1.f))));
+#else
+    EXPECT_EQ(v.x, 1.f);
+#endif
     EXPECT_EQ(v.y, 0.f);
     EXPECT_EQ(v.z, 0.f);
 }
@@ -515,7 +519,11 @@ TEST_F(SIMDVectorTest, Normalize_AddsZAndXBeforeY) {
     // Z squared is half an ulp at 1. Adding it last rounds the sum up instead.
     VxVector v(1.f, 0x1.fff8p-6f, 0x1p-12f);
     const float square = (v.z * v.z + v.x * v.x) + v.y * v.y;
+#if defined(VX_SIMD_X86) && !defined(VX_SIMD_X64) && !defined(VX_SIMD_USE_SIMDE)
     const float inverse = _mm_cvtss_f32(_mm_rsqrt_ss(_mm_set_ss(square)));
+#else
+    const float inverse = 1.f / sqrtf(square);
+#endif
     VxSIMDNormalizeVector(&v);
     EXPECT_EQ(v.x, inverse);
 }
@@ -765,7 +773,11 @@ TEST_F(SIMDVectorTest, StressTest_ManyOperations) {
     float expected = 1.f;
     for (int i = 0; i < 1000; ++i) {
         expected *= 1.001f;
+#if defined(VX_SIMD_X86) && !defined(VX_SIMD_X64) && !defined(VX_SIMD_USE_SIMDE)
         expected *= _mm_cvtss_f32(_mm_rsqrt_ss(_mm_set_ss(expected * expected)));
+#else
+        expected /= sqrtf(expected * expected);
+#endif
         VxVector temp;
         VxSIMDScaleVector(&temp, &v, 1.001f);
         VxSIMDNormalizeVector(&temp);

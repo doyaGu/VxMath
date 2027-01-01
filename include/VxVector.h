@@ -204,8 +204,8 @@ struct VxVector {
 
     /**
      * @brief Normalizes the vector in place.
-     * @remarks SSE uses the Virtools 2.1 reciprocal square root estimate for normal
-     * squared lengths. Extreme finite lengths use the wide calculation.
+     * @remarks Native 32-bit SSE uses the original reciprocal square root
+     * estimate. Extreme finite lengths use the wide calculation.
      * Zero vectors are left unchanged. Only XYZ is read and written.
      */
     inline void Normalize();

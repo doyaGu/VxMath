@@ -583,14 +583,22 @@ inline VxCompressedVector &VxCompressedVector::operator=(const VxCompressedVecto
 
 VX_SIMD_INLINE void VxSIMDNormalizeVector(VxVector *v) noexcept {
     const __m128 value = VxSIMDLoadFloat3(&v->x);
-    // Virtools 2.1 sums Z, X, Y and uses the reciprocal square root estimate directly.
+    // Keep the original component summation order on every SIMD provider.
     const __m128 zxy = _mm_shuffle_ps(value, value, _MM_SHUFFLE(3, 1, 0, 2));
     const __m128 dot = VxSIMDDotProduct3(zxy, zxy);
     const float squareFloat = _mm_cvtss_f32(dot);
+#if defined(VX_SIMD_X86) && !defined(VX_SIMD_X64) && !defined(VX_SIMD_USE_SIMDE)
+    // Preserve the reciprocal estimate used by the original 32-bit engine.
     if (squareFloat >= FLT_MIN && squareFloat <= FLT_MAX) {
         VxSIMDStoreFloat3(&v->x, _mm_mul_ps(value, VxSIMDReciprocalSqrt(dot)));
         return;
     }
+#else
+    if (squareFloat >= 0x1p-100f && squareFloat <= 0x1p100f) {
+        VxSIMDStoreFloat3(&v->x, _mm_div_ps(value, _mm_sqrt_ps(dot)));
+        return;
+    }
+#endif
     // Preserve zero and handle lengths outside the normal float range.
     const __m128d xy = _mm_cvtps_pd(value);
     const __m128d z = _mm_cvtss_sd(_mm_setzero_pd(), _mm_shuffle_ps(value, value, _MM_SHUFFLE(2, 2, 2, 2)));
