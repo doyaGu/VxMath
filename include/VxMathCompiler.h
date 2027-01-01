@@ -41,7 +41,7 @@
 
 // EXPORT DEFINES FOR LIB / DLL VERSIONS
 #ifndef CK_LIB
-#   ifdef CK_PRIVATE_VERSION_VIRTOOLS
+#   ifdef CK_API
 #       if defined(_WIN32) || defined(WIN32)
 #           define DLL_EXPORT __declspec(dllexport)	// VC++ export option
 #       else
