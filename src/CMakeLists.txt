@@ -20,11 +20,9 @@ set(VXMATH_PUBLIC_HEADERS
         ${VX_INCLUDE_DIR}/XString.h
         ${VX_INCLUDE_DIR}/XArray.h
         ${VX_INCLUDE_DIR}/XBuffer.h
-        ${VX_INCLUDE_DIR}/XPathText.h
         ${VX_INCLUDE_DIR}/XSort.h
         ${VX_INCLUDE_DIR}/XSortedArray.h
         ${VX_INCLUDE_DIR}/XText.h
-        ${VX_INCLUDE_DIR}/XTextStream.h
         ${VX_INCLUDE_DIR}/XBitArray.h
         ${VX_INCLUDE_DIR}/XSArray.h
         ${VX_INCLUDE_DIR}/XClassArray.h
@@ -215,7 +213,8 @@ function(vx_configure_target TARGET_NAME)
     if (NOT WIN32)
         vx_add_font_search(${TARGET_NAME})
     endif ()
-    target_compile_features(${TARGET_NAME} PRIVATE cxx_std_17)
+    target_compile_features(${TARGET_NAME} PRIVATE cxx_std_11)
+    set_target_properties(${TARGET_NAME} PROPERTIES CXX_STANDARD 11 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO)
 
     # Public math headers expose overlapping vector/rectangle/matrix views.
     # Their inline operations require the same aliasing rules in consumers.
@@ -482,4 +481,6 @@ if (VXMATH_INSTALL)
 
     # Install headers to include root
     install(FILES ${VXMATH_PUBLIC_HEADERS} DESTINATION include COMPONENT Development)
+    install(FILES "${VXMATH_TOOLS_INCLUDE_DIR}/XPathText.h" "${VXMATH_TOOLS_INCLUDE_DIR}/XTextStream.h"
+            DESTINATION tools/include COMPONENT Development)
 endif ()

@@ -1,3 +1,6 @@
+include_directories(${VXMATH_TOOLS_INCLUDE_DIR})
+set(CMAKE_CXX_STANDARD 17)
+
 include(CTest)
 
 include(FetchContent)

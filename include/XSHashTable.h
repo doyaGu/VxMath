@@ -11,7 +11,6 @@
 #include "XHashFun.h"
 
 #if VX_HAS_CXX11
-#include <algorithm>
 #include <initializer_list>
 #include <utility>
 #endif

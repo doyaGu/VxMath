@@ -40,7 +40,7 @@ set(VXMATH_PLATFORM "SDL3")
 # C++ standard
 # =============================================================================
 if (NOT CMAKE_CXX_STANDARD)
-    set(CMAKE_CXX_STANDARD 17)
+    set(CMAKE_CXX_STANDARD 11)
 endif ()
 if (NOT DEFINED CMAKE_CXX_STANDARD_REQUIRED)
     set(CMAKE_CXX_STANDARD_REQUIRED YES)
@@ -259,6 +259,7 @@ endif ()
 # =============================================================================
 # Cache internal variables
 # =============================================================================
+set(VXMATH_TOOLS_INCLUDE_DIR "${PROJECT_SOURCE_DIR}/tools/include" CACHE INTERNAL "VxMath diagnostic adapters")
 set(VXMATH_INCLUDE_DIR "${PROJECT_SOURCE_DIR}/include" CACHE INTERNAL "VxMath include directory")
 set(VXMATH_SOURCE_DIR "${PROJECT_SOURCE_DIR}/src" CACHE INTERNAL "VxMath source directory")
 

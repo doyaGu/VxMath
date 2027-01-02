@@ -11,7 +11,7 @@
 #include "XClassArray.h"
 
 #if VX_HAS_CXX11
-#include <algorithm>  // For std::move
+#include <utility>    // For std::move
 #include <initializer_list>
 #include <iterator>   // For std::reverse_iterator
 #include <stdexcept>  // For std::out_of_range

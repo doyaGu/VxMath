@@ -4,7 +4,6 @@
 #include "XArray.h"
 #include <stdio.h>
 #include <stdexcept>
-#include <ostream>
 #include <utility>
 
 // Text for diagnostics, paths and file contents that can exceed XString's
@@ -177,7 +176,8 @@ public:
         return NPos;
     }
 
-    friend std::ostream &operator<<(std::ostream &stream, const XText &s)
+    template <class Stream>
+    friend auto operator<<(Stream &stream, const XText &s) -> decltype(stream.write("", 0))
     {
         return stream.write(s.CStr(), s.Size());
     }
