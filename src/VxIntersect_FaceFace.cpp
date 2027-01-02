@@ -70,8 +70,6 @@ static inline float VxSIMDCross2Scalar(__m128 a, __m128 b) {
 int coplanar_tri_tri(const VxVector &N, const VxVector &V0, const VxVector &V1, const VxVector &V2,
                      const VxVector &U0, const VxVector &U1, const VxVector &U2);
 
-namespace {
-
 typedef XBOOL (*VxIntersectPointInFaceDispatchFn)(const VxVector &, const VxVector &, const VxVector &, const VxVector &,
                                                   const VxVector &, int &, int &);
 typedef void (*VxIntersectGetPointCoefficientsDispatchFn)(const VxVector &, const VxVector &, const VxVector &, const VxVector &,
@@ -114,9 +112,9 @@ const VxIntersectFaceDispatchTable kVxIntersectFaceDispatchSIMD = {
 };
 #endif
 
-std::atomic<const VxIntersectFaceDispatchTable *> g_VxIntersectFaceDispatch(&kVxIntersectFaceDispatchScalar);
+static std::atomic<const VxIntersectFaceDispatchTable *> g_VxIntersectFaceDispatch(&kVxIntersectFaceDispatchScalar);
 
-const VxIntersectFaceDispatchTable *GetVxIntersectFaceDispatchTable() {
+static const VxIntersectFaceDispatchTable *GetVxIntersectFaceDispatchTable() {
     return g_VxIntersectFaceDispatch.load(std::memory_order_acquire);
 }
 
@@ -202,8 +200,6 @@ static XBOOL PointInFaceSIMDCore(const VxVector &point, const VxVector &pt0, con
     return _mm_movemask_pd(outside) ? 0 : 2;
 }
 #endif
-
-} // namespace
 
 //---------- Faces
 
@@ -362,8 +358,6 @@ void VxIntersect::GetPointCoefficients(const VxVector &pt, const VxVector &pt0, 
     GetVxIntersectFaceDispatchTable()->getPointCoefficients(pt, pt0, pt1, pt2, i1, i2, V0Coef, V1Coef, V2Coef);
 }
 
-namespace {
-
 static void GetPointCoefficientsScalarCore(const VxVector &pt, const VxVector &pt0, const VxVector &pt1, const VxVector &pt2,
                                            const int &i1, const int &i2, float &V0Coef, float &V1Coef, float &V2Coef) {
     const double ax = pt0[i1], ay = pt0[i2], bx = pt1[i1], by = pt1[i2];
@@ -407,15 +401,11 @@ static void GetPointCoefficientsSIMDCore(const VxVector &pt, const VxVector &pt0
 }
 #endif
 
-} // namespace
-
 // Intersection Face - Face
 XBOOL VxIntersect::FaceFace(const VxVector &A0, const VxVector &A1, const VxVector &A2, const VxVector &N0,
                             const VxVector &B0, const VxVector &B1, const VxVector &B2, const VxVector &N1) {
     return GetVxIntersectFaceDispatchTable()->faceFace(A0, A1, A2, N0, B0, B1, B2, N1);
 }
-
-namespace {
 
 static XBOOL FaceFaceFromDistances(const VxVector &A0, const VxVector &A1, const VxVector &A2, const VxVector &N0,
                                    const VxVector &B0, const VxVector &B1, const VxVector &B2,
@@ -611,8 +601,6 @@ static XBOOL FaceFaceSIMDCore(const VxVector &A0, const VxVector &A1, const VxVe
     return FaceFaceFromDistances(A0, A1, A2, N0, B0, B1, B2, distA, distB, d);
 }
 #endif
-
-} // namespace
 
 /* this edge to edge test is based on Franlin Antonio's gem:
    "Faster Line Segment Intersection", in Graphics Gems III,

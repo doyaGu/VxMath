@@ -161,8 +161,6 @@ static void InterpolateVectorArray_ScalarImpl(void *Res, void *Inarray1, void *I
     }
 }
 
-namespace {
-
 typedef void (*VxInterpolateFloatArrayDispatchFn)(void *, void *, void *, float, int);
 typedef void (*VxInterpolateVectorArrayDispatchFn)(void *, void *, void *, float, int, XDWORD, XDWORD);
 typedef XBOOL (*VxFillStructureDispatchFn)(int, void *, XDWORD, XDWORD, const void *);
@@ -175,7 +173,7 @@ typedef void (*VxCovarianceDispatchFn)(VxEigenMatrix &, const XBYTE *, XDWORD, X
 typedef void (*VxProjectPointsToAxesExtentsDispatchFn)(const XBYTE *, XDWORD, int, const VxMatrix &, VxVector &, VxVector &);
 
 #if defined(VX_SIMD_SSE)
-void InterpolateFloatArray_SIMDImpl(void *Res, void *array1, void *array2, float factor, int count) {
+static void InterpolateFloatArray_SIMDImpl(void *Res, void *array1, void *array2, float factor, int count) {
     VxSIMDInterpolateFloatArray(
         static_cast<float *>(Res),
         static_cast<const float *>(array1),
@@ -184,7 +182,7 @@ void InterpolateFloatArray_SIMDImpl(void *Res, void *array1, void *array2, float
         count);
 }
 
-void InterpolateVectorArray_SIMDImpl(void *Res, void *Inarray1, void *Inarray2, float factor, int count, XDWORD StrideRes, XDWORD StrideIn) {
+static void InterpolateVectorArray_SIMDImpl(void *Res, void *Inarray1, void *Inarray2, float factor, int count, XDWORD StrideRes, XDWORD StrideIn) {
     VxSIMDInterpolateVectorArray(
         Res,
         Inarray1,
@@ -237,11 +235,10 @@ const VxMathDispatchTable kVxMathDispatchSIMD = {
 };
 #endif
 
-std::atomic<const VxMathDispatchTable *> g_VxMathDispatch(&kVxMathDispatchScalar);
+static std::atomic<const VxMathDispatchTable *> g_VxMathDispatch(&kVxMathDispatchScalar);
 
-const VxMathDispatchTable *GetVxMathDispatchTable() {
+static const VxMathDispatchTable *GetVxMathDispatchTable() {
     return g_VxMathDispatch.load(std::memory_order_acquire);
-}
 }
 
 void VxMathDispatchRebuild(int effectiveMode) {

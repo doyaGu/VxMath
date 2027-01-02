@@ -21,8 +21,6 @@
 constexpr float kHugeT = 1.0e30f;
 constexpr float kSegmentMaxT = 1.0f + EPSILON;
 
-namespace {
-
 typedef XBOOL (*VxIntersectRayBoxDispatchFn)(const VxRay &, const VxBbox &);
 typedef int (*VxIntersectRayBoxDetailedDispatchFn)(const VxRay &, const VxBbox &, VxVector &, VxVector *, VxVector *, VxVector *);
 typedef XBOOL (*VxIntersectSegmentBoxDispatchFn)(const VxRay &, const VxBbox &);
@@ -96,13 +94,11 @@ const VxIntersectBoxDispatchTable kVxIntersectBoxDispatchSIMD = {
 };
 #endif
 
-std::atomic<const VxIntersectBoxDispatchTable *> g_VxIntersectBoxDispatch(&kVxIntersectBoxDispatchScalar);
+static std::atomic<const VxIntersectBoxDispatchTable *> g_VxIntersectBoxDispatch(&kVxIntersectBoxDispatchScalar);
 
-const VxIntersectBoxDispatchTable *GetVxIntersectBoxDispatchTable() {
+static const VxIntersectBoxDispatchTable *GetVxIntersectBoxDispatchTable() {
     return g_VxIntersectBoxDispatch.load(std::memory_order_acquire);
 }
-
-} // namespace
 
 void VxIntersectDispatchRebuild(int effectiveMode) {
     const bool useSIMD = (effectiveMode != VX_SIMD_MODE_NONE);
@@ -246,12 +242,10 @@ XBOOL VxIntersect::RayBox(const VxRay &ray, const VxBbox &box) {
     return GetVxIntersectBoxDispatchTable()->rayBox(ray, box);
 }
 
-namespace {
-
 template <bool kUseSIMD>
 static XBOOL RayBoxCore(const VxRay &ray, const VxBbox &box) {
 #if defined(VX_SIMD_SSE2)
-    if constexpr (kUseSIMD) {
+    if (kUseSIMD) {
         const __m128 origin = VxSIMDLoadVector3(ray.m_Origin), direction = VxSIMDLoadVector3(ray.m_Direction);
         const __m128 minimum = VxSIMDLoadVector3(box.Min), maximum = VxSIMDLoadVector3(box.Max);
         const int parallel = _mm_movemask_ps(_mm_cmpeq_ps(direction, _mm_setzero_ps())) & 7;
@@ -276,7 +270,7 @@ static XBOOL RayBoxCore(const VxRay &ray, const VxBbox &box) {
         return nearT <= farT;
     }
 #elif defined(VX_SIMD_SSE)
-    if constexpr (kUseSIMD) {
+    if (kUseSIMD) {
         const __m128 boxMin = VxSIMDLoadVector3(box.Min);
         const __m128 boxMax = VxSIMDLoadVector3(box.Max);
         const __m128 half = _mm_mul_ps(_mm_sub_ps(boxMax, boxMin), _mm_set1_ps(0.5f));
@@ -325,19 +319,15 @@ static XBOOL RayBoxCore(const VxRay &ray, const VxBbox &box) {
     return nearT <= farT;
 }
 
-} // namespace
-
 // Intersection Ray - Box (detailed version with intersection points and normals)
 int VxIntersect::RayBox(const VxRay &ray, const VxBbox &box, VxVector &inpoint, VxVector *outpoint, VxVector *innormal, VxVector *outnormal) {
     return GetVxIntersectBoxDispatchTable()->rayBoxDetailed(ray, box, inpoint, outpoint, innormal, outnormal);
 }
 
-namespace {
-
 template <bool kUseSIMD>
 static int RayBoxDetailedCore(const VxRay &ray, const VxBbox &box, VxVector &inpoint, VxVector *outpoint, VxVector *innormal, VxVector *outnormal) {
 #if defined(VX_SIMD_SSE2)
-    if constexpr (kUseSIMD) {
+    if (kUseSIMD) {
         const __m128 origin = VxSIMDLoadVector3(ray.m_Origin), direction = VxSIMDLoadVector3(ray.m_Direction);
         const __m128 minimum = VxSIMDLoadVector3(box.Min), maximum = VxSIMDLoadVector3(box.Max);
         const int parallel = _mm_movemask_ps(_mm_cmplt_ps(VxSIMDAbs3(direction), _mm_set1_ps(EPSILON))) & 7;
@@ -383,7 +373,7 @@ static int RayBoxDetailedCore(const VxRay &ray, const VxBbox &box, VxVector &inp
         return nearT <= EPSILON ? -1 : 1;
     }
 #elif defined(VX_SIMD_SSE)
-    if constexpr (kUseSIMD) {
+    if (kUseSIMD) {
         float tNear = -kHugeT;
         float tFar = kHugeT;
         int nearAxis = 0;
@@ -513,19 +503,15 @@ static int RayBoxDetailedCore(const VxRay &ray, const VxBbox &box, VxVector &inp
     return (tNear <= EPSILON) ? -1 : 1;
 }
 
-} // namespace
-
 // Intersection Segment - Box (simple boolean version)
 XBOOL VxIntersect::SegmentBox(const VxRay &segment, const VxBbox &box) {
     return GetVxIntersectBoxDispatchTable()->segmentBox(segment, box);
 }
 
-namespace {
-
 template <bool kUseSIMD>
 static XBOOL SegmentBoxCore(const VxRay &segment, const VxBbox &box) {
 #if defined(VX_SIMD_SSE2)
-    if constexpr (kUseSIMD) {
+    if (kUseSIMD) {
         const __m128 origin = VxSIMDLoadVector3(segment.m_Origin), direction = VxSIMDLoadVector3(segment.m_Direction);
         const __m128 minimum = VxSIMDLoadVector3(box.Min), maximum = VxSIMDLoadVector3(box.Max);
         const int parallel = _mm_movemask_ps(_mm_cmpeq_ps(direction, _mm_setzero_ps())) & 7;
@@ -561,7 +547,7 @@ static XBOOL SegmentBoxCore(const VxRay &segment, const VxBbox &box) {
         return nearT <= farT;
     }
 #elif defined(VX_SIMD_SSE)
-    if constexpr (kUseSIMD) {
+    if (kUseSIMD) {
         const __m128 boxMin = VxSIMDLoadVector3(box.Min);
         const __m128 boxMax = VxSIMDLoadVector3(box.Max);
         const __m128 half = _mm_mul_ps(_mm_sub_ps(boxMax, boxMin), _mm_set1_ps(0.5f));
@@ -611,19 +597,15 @@ static XBOOL SegmentBoxCore(const VxRay &segment, const VxBbox &box) {
     return nearT <= farT;
 }
 
-} // namespace
-
 // Intersection Segment - Box (detailed version)
 int VxIntersect::SegmentBox(const VxRay &segment, const VxBbox &box, VxVector &inpoint, VxVector *outpoint, VxVector *innormal, VxVector *outnormal) {
     return GetVxIntersectBoxDispatchTable()->segmentBoxDetailed(segment, box, inpoint, outpoint, innormal, outnormal);
 }
 
-namespace {
-
 template <bool kUseSIMD>
 static int SegmentBoxDetailedCore(const VxRay &segment, const VxBbox &box, VxVector &inpoint, VxVector *outpoint, VxVector *innormal, VxVector *outnormal) {
 #if defined(VX_SIMD_SSE2)
-    if constexpr (kUseSIMD) {
+    if (kUseSIMD) {
         const __m128 origin = VxSIMDLoadVector3(segment.m_Origin), direction = VxSIMDLoadVector3(segment.m_Direction);
         const __m128 minimum = VxSIMDLoadVector3(box.Min), maximum = VxSIMDLoadVector3(box.Max);
         const int parallel = _mm_movemask_ps(_mm_cmplt_ps(VxSIMDAbs3(direction), _mm_set1_ps(EPSILON))) & 7;
@@ -664,7 +646,7 @@ static int SegmentBoxDetailedCore(const VxRay &segment, const VxBbox &box, VxVec
         return nearT <= EPSILON ? -1 : 1;
     }
 #elif defined(VX_SIMD_SSE)
-    if constexpr (kUseSIMD) {
+    if (kUseSIMD) {
         float tNear = -kHugeT;
         float tFar = kHugeT;
         int nearAxis = 0;
@@ -798,19 +780,15 @@ static int SegmentBoxDetailedCore(const VxRay &segment, const VxBbox &box, VxVec
     return (tNear <= EPSILON) ? -1 : 1;
 }
 
-} // namespace
-
 // Intersection Line - Box (simple boolean version)
 XBOOL VxIntersect::LineBox(const VxRay &line, const VxBbox &box) {
     return GetVxIntersectBoxDispatchTable()->lineBox(line, box);
 }
 
-namespace {
-
 template <bool kUseSIMD>
 static XBOOL LineBoxCore(const VxRay &line, const VxBbox &box) {
 #if defined(VX_SIMD_SSE2)
-    if constexpr (kUseSIMD) {
+    if (kUseSIMD) {
         const __m128 origin = VxSIMDLoadVector3(line.m_Origin), direction = VxSIMDLoadVector3(line.m_Direction);
         const __m128 minimum = VxSIMDLoadVector3(box.Min), maximum = VxSIMDLoadVector3(box.Max);
         const int parallel = _mm_movemask_ps(_mm_cmpeq_ps(direction, _mm_setzero_ps())) & 7;
@@ -854,19 +832,15 @@ static XBOOL LineBoxCore(const VxRay &line, const VxBbox &box) {
     return nearT <= farT;
 }
 
-} // namespace
-
 // Intersection Line - Box (detailed version)
 int VxIntersect::LineBox(const VxRay &line, const VxBbox &box, VxVector &inpoint, VxVector *outpoint, VxVector *innormal, VxVector *outnormal) {
     return GetVxIntersectBoxDispatchTable()->lineBoxDetailed(line, box, inpoint, outpoint, innormal, outnormal);
 }
 
-namespace {
-
 template <bool kUseSIMD>
 static int LineBoxDetailedCore(const VxRay &line, const VxBbox &box, VxVector &inpoint, VxVector *outpoint, VxVector *innormal, VxVector *outnormal) {
 #if defined(VX_SIMD_SSE2)
-    if constexpr (kUseSIMD) {
+    if (kUseSIMD) {
         const __m128 origin = VxSIMDLoadVector3(line.m_Origin), direction = VxSIMDLoadVector3(line.m_Direction);
         const __m128 minimum = VxSIMDLoadVector3(box.Min), maximum = VxSIMDLoadVector3(box.Max);
         const int parallel = _mm_movemask_ps(_mm_cmplt_ps(VxSIMDAbs3(direction), _mm_set1_ps(EPSILON))) & 7;
@@ -1006,19 +980,15 @@ static int LineBoxDetailedCore(const VxRay &line, const VxBbox &box, VxVector &i
     return 1;
 }
 
-} // namespace
-
 // Intersection Box - Box
 XBOOL VxIntersect::AABBAABB(const VxBbox &box1, const VxBbox &box2) {
     return GetVxIntersectBoxDispatchTable()->aabbAabb(box1, box2);
 }
 
-namespace {
-
 template <bool kUseSIMD>
 static XBOOL AABBAABBCore(const VxBbox &box1, const VxBbox &box2) {
 #if defined(VX_SIMD_SSE)
-    if constexpr (kUseSIMD) {
+    if (kUseSIMD) {
         const __m128 min1 = VxSIMDLoadVector3(box1.Min);
         const __m128 max1 = VxSIMDLoadVector3(box1.Max);
         const __m128 min2 = VxSIMDLoadVector3(box2.Min);
@@ -1035,14 +1005,10 @@ static XBOOL AABBAABBCore(const VxBbox &box1, const VxBbox &box2) {
            (box1.Min.z <= box2.Max.z) && (box1.Max.z >= box2.Min.z);
 }
 
-} // namespace
-
 // AABB - OBB intersection
 XBOOL VxIntersect::AABBOBB(const VxBbox &box1, const VxOBB &box2) {
     return GetVxIntersectBoxDispatchTable()->aabbObb(box1, box2);
 }
-
-namespace {
 
 template <bool kUseSIMD>
 static XBOOL AABBOBBCore(const VxBbox &box1, const VxOBB &box2) {
@@ -1061,7 +1027,7 @@ static XBOOL AABBOBBCore(const VxBbox &box1, const VxOBB &box2) {
     float absR20 = 0.0f, absR21 = 0.0f, absR22 = 0.0f;
 
 #if defined(VX_SIMD_SSE)
-    if constexpr (kUseSIMD) {
+    if (kUseSIMD) {
         const __m128 boxMin = VxSIMDLoadVector3(box1.Min);
         const __m128 boxMax = VxSIMDLoadVector3(box1.Max);
         const __m128 boxCenter = _mm_mul_ps(_mm_add_ps(boxMax, boxMin), _mm_set1_ps(0.5f));
@@ -1215,7 +1181,7 @@ static XBOOL AABBOBBCore(const VxBbox &box1, const VxOBB &box2) {
         absAxis[j][i] = fabs(axis[j][i]);
     }
 #if defined(VX_SIMD_SSE2)
-    if constexpr (kUseSIMD) {
+    if (kUseSIMD) {
         const __m128 low = VxSIMDLoadVector3(box1.Min), high = VxSIMDLoadVector3(box1.Max);
         const __m128 center = VxSIMDLoadVector3(box2.m_Center);
         const __m128d lowXY = _mm_cvtps_pd(low), highXY = _mm_cvtps_pd(high);
@@ -1291,14 +1257,10 @@ static XBOOL AABBOBBCore(const VxBbox &box1, const VxOBB &box2) {
 #endif
 }
 
-} // namespace
-
 // OBB - OBB intersection using SAT (Separating Axis Theorem)
 XBOOL VxIntersect::OBBOBB(const VxOBB &box1, const VxOBB &box2) {
     return GetVxIntersectBoxDispatchTable()->obbObb(box1, box2);
 }
-
-namespace {
 
 template <bool kUseSIMD>
 static XBOOL OBBOBBCore(const VxOBB &box1, const VxOBB &box2) {
@@ -1318,7 +1280,7 @@ static XBOOL OBBOBBCore(const VxOBB &box1, const VxOBB &box2) {
     float absR20 = 0.0f, absR21 = 0.0f, absR22 = 0.0f;
 
 #if defined(VX_SIMD_SSE)
-    if constexpr (kUseSIMD) {
+    if (kUseSIMD) {
         const __m128 centerDelta = _mm_sub_ps(VxSIMDLoadVector3(box2.m_Center), VxSIMDLoadVector3(box1.m_Center));
         const __m128 axisA0 = VxSIMDLoadVector3(box1.m_Axis[0]);
         const __m128 axisA1 = VxSIMDLoadVector3(box1.m_Axis[1]);
@@ -1493,7 +1455,7 @@ static XBOOL OBBOBBCore(const VxOBB &box1, const VxOBB &box2) {
         {box2.m_Extents.x, box2.m_Extents.y, box2.m_Extents.z}
     };
 #if defined(VX_SIMD_SSE2)
-    if constexpr (kUseSIMD) {
+    if (kUseSIMD) {
         const __m128 centerA = VxSIMDLoadVector3(box1.m_Center), centerB = VxSIMDLoadVector3(box2.m_Center);
         const __m128d deltaXY = _mm_sub_pd(_mm_cvtps_pd(centerB), _mm_cvtps_pd(centerA));
         const __m128d deltaZ = _mm_sub_sd(_mm_cvtps_pd(_mm_movehl_ps(centerB, centerB)), _mm_cvtps_pd(_mm_movehl_ps(centerA, centerA)));
@@ -1558,21 +1520,17 @@ static XBOOL OBBOBBCore(const VxOBB &box1, const VxOBB &box2) {
 #endif
 }
 
-} // namespace
-
 // AABB - Face (triangle) intersection
 XBOOL VxIntersect::AABBFace(const VxBbox &box, const VxVector &A0, const VxVector &A1, const VxVector &A2, const VxVector &N) {
     return GetVxIntersectBoxDispatchTable()->aabbFace(box, A0, A1, A2, N);
 }
-
-namespace {
 
 template <bool kUseSIMD>
 static XBOOL AABBFaceCore(const VxBbox &box, const VxVector &A0, const VxVector &A1, const VxVector &A2, const VxVector &N) {
     // Closed box boundaries, including Max, match the original outcodes.
     unsigned int code0 = 0, code1 = 0, code2 = 0;
 #if defined(VX_SIMD_SSE)
-    if constexpr (kUseSIMD) {
+    if (kUseSIMD) {
         if (PointInAABB_OutCode_SIMD(box, A0, code0))
             return TRUE;
         if (PointInAABB_OutCode_SIMD(box, A1, code1))
@@ -1698,7 +1656,7 @@ static XBOOL AABBFaceCore(const VxBbox &box, const VxVector &A0, const VxVector 
     // dependence on an absolute SegmentPlane parallel threshold.
     const VxVector *points[3] = {&A0, &A1, &A2};
 #if defined(VX_SIMD_SSE2)
-    if constexpr (kUseSIMD) {
+    if (kUseSIMD) {
         const __m128 minV = VxSIMDLoadVector3(box.Min), maxV = VxSIMDLoadVector3(box.Max);
         const __m128d minXY = _mm_cvtps_pd(minV), maxXY = _mm_cvtps_pd(maxV);
         const __m128d minZ = _mm_cvtps_pd(_mm_movehl_ps(minV, minV)), maxZ = _mm_cvtps_pd(_mm_movehl_ps(maxV, maxV));
@@ -1775,8 +1733,3 @@ static XBOOL AABBFaceCore(const VxBbox &box, const VxVector &A0, const VxVector 
     return TRUE;
 #endif
 }
-
-} // namespace
-
-
-

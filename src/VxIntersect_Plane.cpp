@@ -37,8 +37,6 @@ static inline VxVector VxSIMDPointOnRay(const VxRay& ray, float t) {
 }
 #endif
 
-namespace {
-
 typedef XBOOL (*VxIntersectRayPlaneDispatchFn)(const VxRay &, const VxPlane &, VxVector &, float &);
 typedef XBOOL (*VxIntersectBoxPlaneDispatchFn)(const VxBbox &, const VxPlane &);
 typedef XBOOL (*VxIntersectBoxPlaneMatrixDispatchFn)(const VxBbox &, const VxMatrix &, const VxPlane &);
@@ -99,9 +97,9 @@ const VxIntersectPlaneDispatchTable kVxIntersectPlaneDispatchSIMD = {
 };
 #endif
 
-std::atomic<const VxIntersectPlaneDispatchTable *> g_VxIntersectPlaneDispatch(&kVxIntersectPlaneDispatchScalar);
+static std::atomic<const VxIntersectPlaneDispatchTable *> g_VxIntersectPlaneDispatch(&kVxIntersectPlaneDispatchScalar);
 
-const VxIntersectPlaneDispatchTable *GetVxIntersectPlaneDispatchTable() {
+static const VxIntersectPlaneDispatchTable *GetVxIntersectPlaneDispatchTable() {
     return g_VxIntersectPlaneDispatch.load(std::memory_order_acquire);
 }
 
@@ -579,8 +577,6 @@ static XBOOL PlanesSIMDCore(const VxPlane &plane1, const VxPlane &plane2, const 
 #endif
 }
 #endif
-
-} // namespace
 
 void VxIntersectPlaneDispatchRebuild(bool useSIMD) {
 #if defined(VX_SIMD_SSE)

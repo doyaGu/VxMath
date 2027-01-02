@@ -3,7 +3,6 @@
 #include "VxUserConfigInternal.h"
 #include <string.h>
 
-namespace {
 struct UserConfigProfile {
     XString applicationName;
     XString homeEnvironmentVariable;
@@ -12,10 +11,9 @@ struct UserConfigProfile {
         : applicationName("NeMo2"), homeEnvironmentVariable("NEMO_USER_CONFIG_HOME") {}
 };
 
-UserConfigProfile &Profile() {
+static UserConfigProfile &Profile() {
     static UserConfigProfile profile;
     return profile;
-}
 }
 
 XBOOL VxSetUserConfigProfile(const char *appName, const char *homeEnvironmentVariable) {

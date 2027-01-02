@@ -154,8 +154,6 @@ static inline float VxSIMDPlaneClassifyFace(const VxPlane &plane, const VxVector
 //--------- Frustum
 
 // Intersection Frustum - Face
-namespace {
-
 typedef XBOOL (*VxIntersectFrustumFaceDispatchFn)(const VxFrustum &, const VxVector &, const VxVector &, const VxVector &);
 typedef XBOOL (*VxIntersectFrustumOBBDispatchFn)(const VxFrustum &, const VxBbox &, const VxMatrix &);
 typedef XBOOL (*VxIntersectFrustumBoxDispatchFn)(const VxFrustum &, const VxBbox &, const VxMatrix &);
@@ -190,9 +188,9 @@ const VxIntersectFrustumDispatchTable kVxIntersectFrustumDispatchSIMD = {
 };
 #endif
 
-std::atomic<const VxIntersectFrustumDispatchTable *> g_VxIntersectFrustumDispatch(&kVxIntersectFrustumDispatchScalar);
+static std::atomic<const VxIntersectFrustumDispatchTable *> g_VxIntersectFrustumDispatch(&kVxIntersectFrustumDispatchScalar);
 
-const VxIntersectFrustumDispatchTable *GetVxIntersectFrustumDispatchTable() {
+static const VxIntersectFrustumDispatchTable *GetVxIntersectFrustumDispatchTable() {
     return g_VxIntersectFrustumDispatch.load(std::memory_order_acquire);
 }
 
@@ -423,8 +421,6 @@ static XBOOL FrustumBoxSIMDCore(const VxFrustum &frustum, const VxBbox &box, con
     return VxSIMDPlaneXClassify(&frustum.GetBottomPlane(), axis0, axis1, axis2, worldCenter) <= 0.0f;
 }
 #endif
-
-} // namespace
 
 void VxIntersectFrustumDispatchRebuild(bool useSIMD) {
 #if defined(VX_SIMD_SSE)

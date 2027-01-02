@@ -8,8 +8,6 @@
 #include "VxSIMDDispatchInternal.h"
 #include "VxVector.h"
 
-namespace {
-
 #if defined(VX_SIMD_SSE)
 static float LineLineSquareDistanceSIMDImpl(const VxRay &line0, const VxRay &line1, float *t0, float *t1) {
     const __m128d wXY = _mm_sub_pd(_mm_setr_pd(line0.m_Origin.x, line0.m_Origin.y),
@@ -731,7 +729,7 @@ template<bool kUseSIMD>
 static double SegmentDistanceDot(const double *x, const double *y) {
     double products[3];
 #if defined(VX_SIMD_SSE)
-    if constexpr (kUseSIMD) {
+    if (kUseSIMD) {
         _mm_storeu_pd(products, _mm_mul_pd(_mm_loadu_pd(x), _mm_loadu_pd(y)));
     } else
 #endif
@@ -746,7 +744,7 @@ static double SegmentDistanceDot(const double *x, const double *y) {
 template<bool kUseSIMD>
 static void SegmentDistanceCross(const double *x, const double *y, double *cross) {
 #if defined(VX_SIMD_SSE)
-    if constexpr (kUseSIMD) {
+    if (kUseSIMD) {
         _mm_storeu_pd(cross, _mm_sub_pd(_mm_mul_pd(_mm_setr_pd(x[1], x[2]), _mm_setr_pd(y[2], y[0])),
                                        _mm_mul_pd(_mm_setr_pd(x[2], x[0]), _mm_setr_pd(y[1], y[2]))));
     } else
@@ -907,15 +905,13 @@ const VxDistanceDispatchTable kVxDistanceDispatchSIMD = {
 };
 #endif
 
-std::atomic<const VxDistanceDispatchTable *> g_VxDistanceDispatch(&kVxDistanceDispatchScalar);
+static std::atomic<const VxDistanceDispatchTable *> g_VxDistanceDispatch(&kVxDistanceDispatchScalar);
 
 static inline const VxDistanceDispatchTable *GetVxDistanceDispatchTable() {
     return g_VxDistanceDispatch.load(std::memory_order_acquire);
 }
 
 
-
-}
 
 void VxDistanceDispatchRebuild(int effectiveMode) {
     const bool useSIMD = (effectiveMode != VX_SIMD_MODE_NONE);

@@ -206,7 +206,7 @@ VX_SIMD_INLINE __m128 VxSIMDNormalizeChecked(__m128 v, __m128 dot) noexcept {
 VX_SIMD_INLINE __m128 VxSIMDNormalize3(__m128 v) noexcept {
     const __m128 dot = VxSIMDDotProduct3(v, v);
     const float squareFloat = _mm_cvtss_f32(dot);
-    if (squareFloat >= 0x1p-100f && squareFloat <= 0x1p100f) {
+    if (squareFloat >= 7.888609052e-31f /* 2^-100 */ && squareFloat <= 1.267650600e+30f /* 2^100 */) {
         return _mm_div_ps(v, _mm_sqrt_ps(dot));
     }
     const __m128d xy = _mm_cvtps_pd(v);

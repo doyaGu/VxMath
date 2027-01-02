@@ -94,8 +94,6 @@ XBOOL QuadraticFormula(float a, float b, float c, float *t1, float *t2) {
     return 0;
 }
 
-namespace {
-
 typedef XBOOL (*VxIntersectSphereSphereDispatchFn)(const VxSphere &, const VxVector &, const VxSphere &, const VxVector &, float *, float *);
 typedef int (*VxIntersectRaySphereDispatchFn)(const VxRay &, const VxSphere &, VxVector *, VxVector *);
 typedef XBOOL (*VxIntersectSphereAABBDispatchFn)(const VxSphere &, const VxBbox &);
@@ -130,9 +128,9 @@ const VxIntersectSphereDispatchTable kVxIntersectSphereDispatchSIMD = {
 };
 #endif
 
-std::atomic<const VxIntersectSphereDispatchTable *> g_VxIntersectSphereDispatch(&kVxIntersectSphereDispatchScalar);
+static std::atomic<const VxIntersectSphereDispatchTable *> g_VxIntersectSphereDispatch(&kVxIntersectSphereDispatchScalar);
 
-const VxIntersectSphereDispatchTable *GetVxIntersectSphereDispatchTable() {
+static const VxIntersectSphereDispatchTable *GetVxIntersectSphereDispatchTable() {
     return g_VxIntersectSphereDispatch.load(std::memory_order_acquire);
 }
 
@@ -410,8 +408,6 @@ static XBOOL SphereAABBMSIMDCore(const VxSphere &iSphere, const VxBbox &iBox) {
 #endif
 }
 #endif
-
-} // namespace
 
 void VxIntersectSphereDispatchRebuild(bool useSIMD) {
 #if defined(VX_SIMD_SSE)

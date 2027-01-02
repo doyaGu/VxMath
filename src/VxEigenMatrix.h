@@ -95,7 +95,8 @@ public:
         }
         // A power of two keeps the squared terms within float range
         // without changing the significand or the absolute branch test.
-        const float scale = fabsf(a01) > 0x1p62f || fabsf(a02) > 0x1p62f ? 0x1p-68f : 1.0f;
+        const float limit = 4.611686018e+18f; // 2^62
+        const float scale = fabsf(a01) > limit || fabsf(a02) > limit ? 3.388131789e-21f : 1.0f; // 2^-68
         const float x = a01 * scale, y = a02 * scale;
         const float length = sqrtf(x * x + y * y);
         const float inverse = 1.0f / length;
@@ -116,7 +117,8 @@ private:
     // retaining the original float stores in the QL iteration.
     template<int Shift>
     XBOOL QLIterations(float *d, float *e) {
-        constexpr float scale = Shift == 0 ? 1.0f : (Shift > 0 ? 0x1p64f : 0x1p-64f);
+        constexpr float factor = 1.844674407e+19f; // 2^64
+        constexpr float scale = Shift == 0 ? 1.0f : (Shift > 0 ? factor : 1.0f / factor);
         constexpr float store = 1.0f / scale;
         for (int i = 0; i < 2; ++i) {
             int iteration = 0;
@@ -170,8 +172,8 @@ public:
     XBOOL QLAlgorithm(float *d, float *e) {
         const float maximum = fmaxf(fmaxf(fabsf(d[0]), fabsf(d[1])),
                                     fmaxf(fabsf(d[2]), fmaxf(fabsf(e[0]), fabsf(e[1]))));
-        if (maximum > 0x1p124f) return QLIterations<-64>(d, e);
-        if (maximum < 0x1p-100f && maximum > 0) return QLIterations<64>(d, e);
+        if (maximum > 2.126764793e+37f /* 2^124 */) return QLIterations<-64>(d, e);
+        if (maximum < 7.888609052e-31f /* 2^-100 */ && maximum > 0) return QLIterations<64>(d, e);
         return QLIterations<0>(d, e);
     }
 
